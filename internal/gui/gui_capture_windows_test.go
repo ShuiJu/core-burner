@@ -1,0 +1,248 @@
+package gui
+
+import (
+	"errors"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"testing"
+	"unsafe"
+
+	"core-burner/internal/runner"
+	"golang.org/x/sys/windows"
+)
+
+const (
+	guiCaptureWidth  = 1030
+	guiCaptureHeight = 800
+	guiPrintFlags    = 0x04 | 0x08 // PRF_CLIENT | PRF_ERASEBKGND
+)
+
+var (
+	testGUIGDI          = windows.NewLazySystemDLL("gdi32.dll")
+	testGUICreateDC     = testGUIGDI.NewProc("CreateCompatibleDC")
+	testGUIDeleteDC     = testGUIGDI.NewProc("DeleteDC")
+	testGUICreateDIB    = testGUIGDI.NewProc("CreateDIBSection")
+	testGUISelectObject = testGUIGDI.NewProc("SelectObject")
+	testGUIDeleteObject = testGUIGDI.NewProc("DeleteObject")
+	testGUIGDIFlush     = testGUIGDI.NewProc("GdiFlush")
+	testGUISaveDC       = testGUIGDI.NewProc("SaveDC")
+	testGUIRestoreDC    = testGUIGDI.NewProc("RestoreDC")
+	testGUIClipRect     = testGUIGDI.NewProc("IntersectClipRect")
+	testGUIViewport     = testGUIGDI.NewProc("SetViewportOrgEx")
+	testGUIMapWindow    = testGUIUser32.NewProc("MapWindowPoints")
+)
+
+// TestNativeGUICapture exports the production client area, including native
+// child controls, without depending on desktop size or window occlusion. All
+// utilization shown comes from the native sampler (no synthetic grid values).
+func TestNativeGUICapture(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	a := newGUITestApp(t)
+	if a.cpu.LogicalCores < 3 {
+		t.Skip("the running screenshot requires a real three-core worker stage")
+	}
+	a.cfg.WorkerPath = buildGUITestWorker(t)
+	artifacts := filepath.Join(guiRepoRoot(t), "build-verify", "gui-states")
+	if err := os.MkdirAll(artifacts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Use a real isolated output directory but show a short, editable path.
+	t.Chdir(t.TempDir())
+	a.cfg.OutputDir = "records"
+	createGUITestWindow(t, a)
+	defer closeGUITestApp(a)
+	a.show()
+	forceGUICaptureSize(t, a)
+	initialTick := a.now
+	guiAwait(t, "native idle utilization", func() bool {
+		return !a.iconic() && a.snapshot.State == runner.Idle && a.now.After(initialTick) && len(a.values) == a.cpu.LogicalCores
+	})
+	writeGUICapture(t, a, filepath.Join(artifacts, "01_idle.png"))
+
+	c := a.controls
+	guiClick(c.preset60)
+	setText(c.start, "2")
+	setText(c.end, strconv.Itoa(min(8, a.cpu.LogicalCores)))
+	setText(c.fps, "12")
+	writeGUICapture(t, a, filepath.Join(artifacts, "03_custom_range.png"))
+
+	// Capture a real three-core stage and let the staircase finish naturally.
+	setText(c.duration, "2")
+	setText(c.start, "3")
+	setText(c.end, strconv.Itoa(min(4, a.cpu.LogicalCores)))
+	setText(c.fps, "10")
+	guiClick(c.primary)
+	if a.run == nil {
+		t.Fatalf("start screenshot workload via native controls: %s", a.status)
+	}
+	guiAwait(t, "three-core workload with live native frames", func() bool {
+		s := a.snapshot
+		if s.State == runner.Failed || s.State == runner.Completed || s.State == runner.Stopped {
+			t.Fatalf("worker exited before capturing the running state: %+v", s)
+		}
+		if s.State != runner.Running || s.TargetCores != 3 || s.WorkerPID <= 0 {
+			return false
+		}
+		f := a.latest.Load()
+		return s.Frames >= 7 && f != nil && f.TargetCores == 3 && len(a.values) == a.cpu.LogicalCores
+	})
+	assertGUIControls(t, a, false, "停止并保存")
+	writeGUICapture(t, a, filepath.Join(artifacts, "02_running_3c.png"))
+
+	guiAwait(t, "completed staircase and resumed idle sampling", func() bool {
+		if a.snapshot.State == runner.Failed || a.snapshot.State == runner.Stopped {
+			t.Fatalf("finish screenshot workload: %+v", a.snapshot)
+		}
+		return a.run == nil && a.snapshot.State == runner.Completed && len(a.values) == a.cpu.LogicalCores
+	})
+	if _, err := os.Stat(a.snapshot.CSVPath); err != nil {
+		t.Fatalf("no published CSV for completed screenshot: %v", err)
+	}
+	assertGUIControls(t, a, true, "开始烤机")
+	writeGUICapture(t, a, filepath.Join(artifacts, "04_finished.png"))
+}
+
+func forceGUICaptureSize(t *testing.T, a *app) {
+	t.Helper()
+	w, h := a.px(guiCaptureWidth), a.px(guiCaptureHeight)
+	outer := windowSize(guiCaptureWidth, guiCaptureHeight, a.dpi)
+	if ok, _, err := uSetWindowPos.Call(a.hwnd, 0, 0, 0, uintptr(outer.right-outer.left), uintptr(outer.bottom-outer.top), 0x0002|swpNoActivate|swpNoZOrder); ok == 0 { // SWP_NOMOVE
+		t.Fatalf("set capture client size: %v", err)
+	}
+	var client rect
+	uGetClientRect.Call(a.hwnd, uintptr(unsafe.Pointer(&client)))
+	if client.right != int32(w) || client.bottom != int32(h) {
+		t.Fatalf("capture client=%dx%d at %d DPI, want %dx%d", client.right, client.bottom, a.dpi, w, h)
+	}
+}
+
+// This is the Win32 BITMAPINFOHEADER layout. A negative height selects a
+// top-down DIB, and BI_RGB/32 bpp stores pixels as B, G, R, unused in memory.
+type guiDIBHeader struct {
+	size                        uint32
+	width, height               int32
+	planes, bitCount            uint16
+	compression, imageSize      uint32
+	xPixelsPerM, yPixelsPerM    int32
+	colorsUsed, colorsImportant uint32
+}
+
+type guiDIB struct {
+	dc, bitmap, previous uintptr
+	pixels               []byte
+}
+
+func newGUIDIB(t *testing.T, width, height int) *guiDIB {
+	t.Helper()
+	dc, _, err := testGUICreateDC.Call(0)
+	if dc == 0 {
+		t.Fatalf("create capture memory DC: %v", err)
+	}
+	info := guiDIBHeader{size: uint32(unsafe.Sizeof(guiDIBHeader{})), width: int32(width), height: -int32(height), planes: 1, bitCount: 32}
+	var bits unsafe.Pointer
+	bmp, _, err := testGUICreateDIB.Call(dc, uintptr(unsafe.Pointer(&info)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bmp == 0 || bits == nil {
+		testGUIDeleteDC.Call(dc)
+		t.Fatalf("create capture DIB: %v", err)
+	}
+	old, _, err := testGUISelectObject.Call(dc, bmp)
+	if old == 0 || old == ^uintptr(0) {
+		testGUIDeleteObject.Call(bmp)
+		testGUIDeleteDC.Call(dc)
+		t.Fatalf("select capture DIB: %v", err)
+	}
+	return &guiDIB{dc: dc, bitmap: bmp, previous: old, pixels: unsafe.Slice((*byte)(bits), width*height*4)}
+}
+
+func (d *guiDIB) close() {
+	testGUISelectObject.Call(d.dc, d.previous)
+	testGUIDeleteObject.Call(d.bitmap)
+	testGUIDeleteDC.Call(d.dc)
+}
+
+func assertIconicPrintSuppressed(t *testing.T, hwnd uintptr) {
+	t.Helper()
+	d := newGUIDIB(t, 8, 8)
+	defer d.close()
+	for i := range d.pixels {
+		d.pixels[i] = 0xf1
+	}
+	uSendMessage.Call(hwnd, wmPrintClient, d.dc, guiPrintFlags)
+	testGUIGDIFlush.Call()
+	for _, v := range d.pixels {
+		if v != 0xf1 {
+			t.Fatal("parent WM_PRINTCLIENT modified the DC while minimized")
+		}
+	}
+}
+
+func writeGUICapture(t *testing.T, a *app, path string) {
+	t.Helper()
+	w, h := a.px(guiCaptureWidth), a.px(guiCaptureHeight)
+	d := newGUIDIB(t, w, h)
+	defer d.close()
+	// Explicitly print the parent and then the child windows. Screen capture
+	// would include other windows and cannot work on a smaller desktop.
+	uSendMessage.Call(a.hwnd, wmPrintClient, d.dc, guiPrintFlags)
+	for _, c := range a.controls.order() {
+		printGUIControl(t, a.hwnd, d.dc, c)
+	}
+	if ok, _, err := testGUIGDIFlush.Call(); ok == 0 {
+		t.Fatalf("flush GDI capture: %v", err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	var colorsDiffer bool
+	for i := 0; i < len(d.pixels); i += 4 {
+		b, g, r := d.pixels[i], d.pixels[i+1], d.pixels[i+2]
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = r, g, b, 0xff
+		colorsDiffer = colorsDiffer || b != d.pixels[0] || g != d.pixels[1] || r != d.pixels[2]
+	}
+	if !colorsDiffer || d.pixels[0]|d.pixels[1]|d.pixels[2] == 0 {
+		t.Fatalf("capture %q did not render the shaded client area", path)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(png.Encode(f, img), f.Close()); err != nil {
+		t.Fatalf("encode screenshot %s: %v", path, err)
+	}
+	t.Logf("wrote %s", path)
+}
+
+func printGUIControl(t *testing.T, parent, dc uintptr, c controlRef) {
+	t.Helper()
+	var r rect
+	if ok, _, err := uGetWindowRect.Call(c.hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		t.Fatalf("read bounds of native control %d: %v", c.id, err)
+	}
+	testGUIMapWindow.Call(0, parent, uintptr(unsafe.Pointer(&r)), 2)
+	width, height := r.right-r.left, r.bottom-r.top
+	if width <= 0 || height <= 0 {
+		t.Fatalf("native control %d has empty bounds: %+v", c.id, r)
+	}
+	saved, _, err := testGUISaveDC.Call(dc)
+	if saved == 0 {
+		t.Fatalf("save device context for control %d: %v", c.id, err)
+	}
+	defer testGUIRestoreDC.Call(dc, saved)
+	testGUIViewport.Call(dc, uintptr(r.left), uintptr(r.top), 0)
+	testGUIClipRect.Call(dc, 0, 0, uintptr(width), uintptr(height))
+	if c.id >= idDuration && c.id <= idDirectory {
+		uSendMessage.Call(c.hwnd, wmPrintClient, dc, guiPrintFlags)
+		return
+	}
+	// Standard BUTTON printing does not consistently request owner-draw on
+	// memory DCs. Send the exact notification to the production parent using
+	// the real child HWND, dimensions, text, and enabled state.
+	d := drawItem{controlType: 4, id: uint32(c.id), action: 1, hwnd: c.hwnd, dc: dc, area: box(0, 0, int(width), int(height))}
+	if enabled, _, _ := testWindowEnabled.Call(c.hwnd); enabled == 0 {
+		d.state |= 0x04 // ODS_DISABLED
+	}
+	uSendMessage.Call(parent, wmDrawItem, uintptr(c.id), uintptr(unsafe.Pointer(&d)))
+}

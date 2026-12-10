@@ -1,0 +1,5 @@
+dist/
+build-verify/
+records/
+*.exe
+*.csv.tmp
