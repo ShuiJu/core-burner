@@ -16,9 +16,7 @@ try {
     & go build -trimpath -o 'dist/CoreBurnerWorker.exe' './cmd/coreburner-worker'
     if ($LASTEXITCODE -ne 0) { throw 'CoreBurnerWorker.exe build failed' }
 
-    if (Test-Path -LiteralPath 'web/visualizer.html' -PathType Leaf) {
-        Copy-Item -LiteralPath 'web/visualizer.html' -Destination 'dist/visualizer.html' -Force
-    }
+    Copy-Item -LiteralPath 'web/visualizer.html' -Destination 'dist/visualizer.html' -Force
 }
 finally {
     Pop-Location

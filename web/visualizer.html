@@ -1,0 +1,1571 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>CoreBurner · 负载回放</title>
+<style>
+:root{font:15px/1.5 'Segoe UI','Microsoft YaHei UI',system-ui,sans-serif;color:#14243c;background:#f1f5fa;--ink:#14243c;--muted:#4b607a;--line:#d5dfeb;--accent:#2053bc;--tint:#eaf1ff;--paper:#fff;--teal:#08796a}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0}
+button,input,select{font:inherit}
+button,select{color:inherit}
+button{cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px solid #2862d5;outline-offset:3px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(23px,3vw,34px);line-height:1.2;overflow-wrap:anywhere}
+h2{font-size:19px}
+h3{font-size:15px}
+small,.muted{color:var(--muted)}
+.shell{max-width:1536px;margin:auto;padding:0 clamp(16px,3vw,44px) 40px}
+.bar{min-height:77px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px;font-weight:700;letter-spacing:-.02em}
+.brand b{font-size:21px}
+.brand span{border-left:1px solid #b7c8dd;padding-left:12px;color:var(--muted);font-weight:500;letter-spacing:0}
+.actions,.flex{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.between{justify-content:space-between}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:clamp(14px,2vw,24px);min-width:0}
+.btn,select{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:6px 12px;border:1px solid #b7c7da;border-radius:8px;background:#fff;white-space:normal;text-align:center}
+.btn:hover:not(:disabled),select:hover{border-color:var(--accent);background:#f5f8ff}
+.btn.primary{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:650}
+.btn.primary:hover:not(:disabled){background:#17439d}
+.btn[aria-pressed=true]{background:var(--tint);border-color:#a9bfeb;color:#17469d;font-weight:650}
+.eyebrow{font-size:13px;font-weight:700;color:var(--accent);letter-spacing:.04em}
+.drop-panel{min-height:min(480px,70vh);display:grid;place-items:center;text-align:center;border-style:dashed;border-color:#a9bdd7}
+.drop-copy{display:grid;justify-items:center;gap:15px;max-width:34ch;padding:20px 0}
+.drop-copy p{color:var(--muted)}
+.dragging .drop-panel,.dragging .overview{border-color:var(--accent);background:#eff5ff;outline:3px dashed #85a9ed;outline-offset:-8px}
+.status{border:1px solid #dfb4bb;background:#fff0f2;color:#8f2334;border-radius:10px;padding:9px 14px;margin:0 0 12px;overflow-wrap:anywhere}
+.status.note{background:var(--tint);border-color:#bdcff2;color:#244a95}
+.overview{display:grid;gap:12px;margin-bottom:12px}
+.metadata{display:flex;gap:8px 19px;flex-wrap:wrap;color:var(--muted);font-variant-numeric:tabular-nums}
+.filename{overflow-wrap:anywhere}
+.stages{display:flex;gap:7px;overflow:auto;padding:4px 4px 8px;scroll-padding:4px}
+.stages .btn{flex:none}
+.heading{margin-bottom:11px}
+.toolbar{margin:8px 0 13px}
+.toolbar label,.controls label{color:var(--muted);font-size:13px;display:inline-flex;align-items:center;gap:5px}
+.plot{height:clamp(300px,47vh,530px);position:relative;background:#fbfcff;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.plot canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.plot .overlay{touch-action:none;cursor:crosshair}
+.trace-tip{z-index:1;max-height:calc(100% - 14px);overflow:hidden;position:absolute;pointer-events:none;background:#fff;border:1px solid #c2d0e2;border-radius:10px;box-shadow:0 8px 22px #17294722;padding:9px 12px;font-size:12px;min-width:120px;max-width:calc(100% - 12px);font-variant-numeric:tabular-nums}
+.trace-tip strong{display:block;color:var(--ink)}
+.trace-tip div{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.legend{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.core-btn{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border:1px solid var(--line);border-radius:6px;background:#fff;min-height:29px;font-size:13px;font-variant-numeric:tabular-nums}
+.core-btn[aria-pressed=false]{color:#60738b;background:#f5f7fa}
+.core-btn[aria-pressed=false] .dot{opacity:.35}
+.core-btn.focused{border-color:var(--accent);background:var(--tint)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--dot,#758ca7);flex:none}
+.focus-note{margin-top:9px;color:var(--muted);overflow-wrap:anywhere}
+.tally{margin-top:12px}
+.controls{gap:9px 16px}
+.controls input{accent-color:var(--accent);width:min(155px,32vw)}
+output{min-width:3ch;color:var(--accent);font-weight:700}
+.stats-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(270px,1fr);gap:22px;margin-top:18px}
+.stats-grid>section{min-width:0}
+.scope{color:var(--muted);font-size:13px;margin:4px 0 9px}
+.pie-box{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0 14px}
+.pie{display:block;width:174px;height:174px;flex:none}
+.slice{cursor:pointer}
+.slice:hover,.slice:focus,.slice[aria-pressed=true]{stroke:white;stroke-width:1.6;filter:brightness(.85)}
+.pie-key{list-style:none;padding:0;margin:0;flex:1;min-width:min(220px,100%);display:grid;gap:3px}
+.pie-key button,.group-btn{border:0;background:transparent;color:inherit;text-align:left;padding:4px;font:inherit;width:100%;overflow-wrap:anywhere;cursor:pointer}
+.pie-key button{display:grid;grid-template-columns:auto 1fr auto;align-items:baseline;gap:6px;border-radius:5px}
+.pie-key button:hover,.pie-key button[aria-pressed=true],tr.selected{background:var(--tint);color:#17469d}
+.value{white-space:nowrap;font-variant-numeric:tabular-nums}
+.table-wrap{overflow:auto;border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:6px 9px;border-bottom:1px solid #e8edf4}
+tr:last-child td{border-bottom:0}
+th{background:#f5f8fc;color:var(--muted);white-space:nowrap}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+tbody tr{cursor:pointer}tbody tr:not(.selected):hover{background:#f5f8fc}
+.pagination{margin-top:8px}
+.pagination .btn{min-height:30px;font-size:13px}
+.core-tally{display:grid;gap:6px;max-height:430px;overflow:auto;padding:5px 5px 5px 0}
+.core-tally div{display:grid;align-items:center;grid-template-columns:55px 1fr 54px;gap:6px;font-size:13px}
+.core-tally meter{width:100%;height:10px;display:block;appearance:none}
+.core-tally meter::-webkit-meter-bar{background:#e8eff7;border:0;border-radius:9px;height:9px}
+.core-tally meter::-webkit-meter-optimum-value{background:var(--dot);border-radius:9px}
+.core-tally meter::-moz-meter-bar{background:var(--dot);border-radius:9px}
+.core-tally .value{text-align:right}
+.export-box{margin-top:12px}
+.export-box progress{accent-color:var(--accent);width:min(280px,100%)}
+.export-help{margin-top:5px}
+
+@media(max-width:850px){
+  .stats-grid{grid-template-columns:1fr}
+  .bar .actions{margin-bottom:8px}
+}
+
+@media(max-width:450px){
+  .brand span{display:none}
+  .plot{height:350px}
+  .panel{border-radius:12px}
+  .btn{padding-inline:8px}
+  .pie-box{justify-content:center}
+}
+</style>
+</head>
+<body>
+<main class="shell" id="shell">
+<header class="bar"><div class="brand"><b>CoreBurner</b><span>负载回放</span></div><div class="actions" id="headerActions" hidden><button type="button" class="btn" data-open>打开 CSV</button></div></header>
+<input id="file" type="file" accept=".csv,text/csv" hidden>
+<div id="status" class="status" role="status" aria-live="polite" hidden></div>
+<section id="empty" class="panel drop-panel" aria-labelledby="emptyTitle"><div class="drop-copy"><p class="eyebrow">离线回放</p><h1 id="emptyTitle">导入测试记录</h1><p>将 CoreBurner 的 CSV 拖到这里，或从本机选择文件。</p><button type="button" class="btn primary" data-open>选择 CSV 文件</button></div></section>
+<div id="workspace" hidden>
+  <section class="panel overview" aria-labelledby="model"><h1 id="model"></h1><div id="metadata" class="metadata"></div><small id="filename" class="filename"></small><nav id="stages" class="stages" aria-label="测试阶段"></nav></section>
+  <section class="panel" aria-labelledby="chartTitle"><div class="flex between heading"><h2 id="chartTitle">各核心占用率</h2><button class="btn" id="reset">重置视口</button></div>
+    <div class="flex between toolbar"><div class="flex"><label>核心编号 <select id="base"><option value="0">0 起</option><option value="1">1 起</option></select></label><label>平滑 <select id="smooth"><option value="0">原始帧</option><option value="0.5">0.5s 均值</option><option value="1">1.0s 均值</option></select></label></div><div class="flex"><button class="btn" id="showAll">全部显示</button><button class="btn" id="showActive" aria-pressed="false">仅看本阶段活跃核心</button></div></div>
+    <div class="plot"><canvas id="chart" aria-label="各核心占用率折线图"></canvas><canvas id="overlay" class="overlay" aria-label="缩放和拖动折线图" tabindex="0"></canvas><div id="tooltip" class="trace-tip" hidden></div></div>
+    <div id="legend" class="legend" aria-label="切换核心曲线"></div><p id="focusNote" class="focus-note" hidden></p>
+  </section>
+  <section class="panel tally" aria-labelledby="statsTitle"><div class="flex between"><h2 id="statsTitle">高负载分布</h2><div class="flex controls"><label>判定 <select id="mode"><option value="threshold">阈值核心组</option><option value="top">Top-K 核心组</option></select></label><label>阈值 <input type="range" id="threshold" min="40" max="95" value="70"><output id="thresholdValue" for="threshold">70%</output></label></div></div>
+    <p id="scope" class="scope" aria-live="polite"></p>
+    <div class="stats-grid"><section aria-labelledby="groupTitle"><h3 id="groupTitle">核心组占比</h3><div class="pie-box"><svg id="pie" class="pie" viewBox="0 0 174 174" aria-label="核心组占比饼图"></svg><ul id="pieKey" class="pie-key"></ul></div><div class="table-wrap"><table><thead><tr><th>排名</th><th>核心组</th><th class="num">占比</th><th class="num">时长</th><th class="num">帧数</th></tr></thead><tbody id="rows"></tbody></table></div><div class="flex between pagination" id="pageControls"><button class="btn" id="prev">上一页</button><small id="pageInfo"></small><button class="btn" id="next">下一页</button></div></section><section aria-labelledby="coreTitle"><h3 id="coreTitle">单核高负载时间占比</h3><p class="scope">按原始帧统计达到阈值的比例。</p><div id="coreTally" class="core-tally"></div></section></div>
+  </section>
+  <section class="panel export-box" aria-labelledby="exportTitle"><div class="flex between"><h2 id="exportTitle">分享与导出</h2><div class="actions"><button class="btn primary" id="exportPNG" disabled>导出当前阶段 PNG</button><button class="btn" id="exportZIP">批量导出全部阶段 PNG (ZIP)</button></div></div><p id="exportStatus" class="scope export-help" role="status" aria-live="polite">选择阶段后可导出单张图片。</p><progress id="exportProgress" hidden></progress></section>
+</div>
+</main>
+<script>
+'use strict';
+
+// Read a single RFC 4180 field. Quoting is supported on either header or data;
+// the recorder's schema has no fields containing embedded newlines.
+function csvCell(text, from, to) {
+  const s = text.slice(from, to).trim();
+  if (!s.includes('"')) return s;
+  if (!/^"(?:[^"]|"")*"$/.test(s)) throw Error('CSV 引号不匹配。');
+  return s.slice(1, -1).replaceAll('""', '"');
+}
+
+function csvHeader(line) {
+  const columns = [];
+  let begin = 0, quoted = false;
+  for (let i = 0; i <= line.length; i++) {
+    if (line[i] === '"') quoted = !quoted;
+    if (i === line.length || (line[i] === ',' && !quoted)) {
+      columns.push(csvCell(line, begin, i));
+      begin = i + 1;
+    }
+  }
+  if (quoted) throw Error('CSV 表头引号不匹配。');
+  return columns;
+}
+
+const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+function numericCell(text, from, to) {
+  // Fast path for the recorder's decimal fields; no string per utilization.
+  const start = from;
+  let n = 0, digits = 0;
+  while (from < to) {
+    const digit = text.charCodeAt(from) - 48;
+    if (digit < 0 || digit > 9) break;
+    n = 10 * n + digit;
+    from++; digits++;
+  }
+  if (text.charCodeAt(from) === 46 && from < to) {
+    let divisor = 1, fraction = 0;
+    from++;
+    while (from < to) {
+      const digit = text.charCodeAt(from) - 48;
+      if (digit < 0 || digit > 9) break;
+      fraction = 10 * fraction + digit;
+      divisor *= 10;
+      from++; digits++;
+    }
+    n += fraction / divisor;
+  }
+  if (from === to && digits > 0 && digits <= 15) return n;
+  const token = csvCell(text, start, to).trim();
+  return decimal.test(token) ? Number(token) : NaN;
+}
+
+function displayTimestamp(value) {
+  return value.replace(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?/, '$1 $2');
+}
+
+function fileMeta(name, lastTimestamp, cores, firstTarget, lastTarget) {
+  const valid = /^(.*?)_(\d+)C_Test(\d+)-(\d+)C_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.csv$/i.exec(name);
+  const named = valid && +valid[2] === cores && +valid[3] === firstTarget && +valid[4] === lastTarget;
+  return {
+    name,
+    model: named && valid[1] ? valid[1].replace(/_+/g, ' ') : '未知处理器',
+    ended: named ? `${valid[5]}-${valid[6]}-${valid[7]} ${valid[8]}:${valid[9]}:${valid[10]}` : displayTimestamp(lastTimestamp),
+    range: firstTarget === lastTarget ? `${firstTarget} 核` : `${firstTarget}–${lastTarget} 核`,
+  };
+}
+
+function parseCSV(text, name = '记录.csv') {
+  const lineBreak = /\r\n|\n|\r/g;
+  const first = lineBreak.exec(text);
+  const header = csvHeader(text.slice(text.charCodeAt(0) === 0xfeff ? 1 : 0, first ? first.index : text.length));
+  const seen = new Set(header);
+  if (seen.size !== header.length || !['timestamp','elapsed_sec','stage','target_cores'].every(key => seen.has(key))) {
+    throw Error('CSV 表头缺少测试字段，或存在重复列。');
+  }
+  const columns = header.map(key => {
+    if (key === 'timestamp') return -1;
+    if (key === 'elapsed_sec') return -2;
+    if (key === 'stage') return -3;
+    if (key === 'target_cores') return -4;
+    const core = /^core_(0|[1-9]\d*)$/.exec(key);
+    if (!core || +core[1] >= header.length - 4) throw Error('CSV 的核心列必须从 core_0 开始连续编号。');
+    return +core[1];
+  });
+  const total = header.length - 4;
+  // Count row separators up front to allocate exactly once. Trailing blank
+  // lines are harmless; trimmed views never copy the backing buffers.
+  const beginning = first ? lineBreak.lastIndex : text.length;
+  let capacity = 1;
+  for (let i = beginning; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 10 || (c === 13 && text.charCodeAt(i + 1) !== 10)) capacity++;
+  }
+  if (total < 1) throw Error('CSV 没有核心占用率列。');
+  const time = new Float64Array(capacity), stage = new Int32Array(capacity), target = new Int32Array(capacity);
+  const cores = Array.from({length:total}, () => new Float32Array(capacity));
+  const segments = [];
+  let count = 0, row = 1, lastTimestamp = '', gapSum = 0, gaps = 0;
+  const widths = new Map();
+  const error = (column) => Error(`CSV 第 ${row} 行：${column} 无效。`);
+  function readRow(start, end) {
+    if (start === end || (text.charCodeAt(start) <= 32 && !text.slice(start, end).trim())) return;
+    let col = 0, begin = start;
+    for (let i = start; i <= end; i++) {
+      const c = text.charCodeAt(i);
+      if (c === 34 && i < end) {
+        do { i = text.indexOf('"', i + 1); if (i < 0 || i >= end) throw error('引号'); }
+        while (i + 1 < end && text.charCodeAt(i + 1) === 34 && ++i);
+      } else if (c === 44 || i === end) {
+        if (col >= columns.length) throw error('列数');
+        const field = columns[col++];
+        if (field === -1) {
+          lastTimestamp = csvCell(text, begin, i);
+          if (!lastTimestamp) throw error('时间戳');
+        } else {
+          const n = numericCell(text, begin, i);
+          if (!Number.isFinite(n)) throw error(header[col - 1]);
+          if (field === -2) {
+            if (n < 0 || (count && n < time[count - 1])) throw error('经过时间');
+            time[count] = n;
+          } else if (field === -3 || field === -4) {
+            if (!Number.isInteger(n) || n < 1 || n > (field === -3 ? 0x7fffffff : total)) throw error(header[col - 1]);
+            (field === -3 ? stage : target)[count] = n;
+          } else {
+            if (n < 0 || n > 100) throw error(header[col - 1]);
+            cores[field][count] = n;
+          }
+        }
+        begin = i + 1;
+      }
+    }
+    if (col !== columns.length) throw error('列数');
+    const id = stage[count], load = target[count];
+    const previous = segments.at(-1);
+    if (!previous || previous.stage !== id || previous.target !== load) {
+      segments.push({stage:id, target:load, start:count, end:count+1, from:0, to:0});
+    } else {
+      previous.end++;
+      const delta = time[count] - time[count - 1];
+      if (delta > 0) {
+        const ms = Math.round(delta * 1000);
+        widths.set(ms, (widths.get(ms) || 0) + 1);
+        gapSum += delta; gaps++;
+      }
+    }
+    count++;
+  }
+  let start = beginning, br;
+  while ((br = lineBreak.exec(text)) !== null) {
+    row++;
+    readRow(start, br.index);
+    start = lineBreak.lastIndex;
+  }
+  row++;
+  readRow(start, text.length);
+  if (!count) throw Error('此 CSV 没有采样帧。');
+  // Infer cadence from the common interval and its neighboring rounding bins,
+  // without allowing pauses/dropped frames to bias the sample-rate label.
+  let common = 0, frequency = 0;
+  for (const [ms, hits] of widths) if (hits > frequency) { common = ms; frequency = hits; }
+  let samples = 0, intervalSum = 0;
+  for (const [ms, hits] of widths) if (Math.abs(ms - common) <= 10) { samples += hits; intervalSum += ms * hits; }
+  const interval = samples && intervalSum ? intervalSum / samples / 1000 : (gaps ? gapSum / gaps : 0.1);
+  const fps = 1 / interval;
+  for (const segment of segments) {
+    segment.from = Math.max(0, time[segment.start] - interval);
+    segment.to = Math.max(time[segment.end - 1], segment.from + interval);
+  }
+  return {time:time.subarray(0,count), stage:stage.subarray(0,count), target:target.subarray(0,count),
+    cores:cores.map(column => column.subarray(0,count)), segments, fps,
+    meta:fileMeta(name,lastTimestamp,total,target[0],target[count - 1])};
+}
+
+const corePalette = ['#2053bc','#ba4635','#087f73','#8341af','#a35c08','#1e77aa','#bd3874','#4e7424','#594fba','#a5471d','#167e9e','#935392'];
+const piePalette = ['#2053bc','#087f73','#a95b0c','#8945aa','#bb483e','#2584a0','#a4afbf'];
+function coreColor(i) { return corePalette[i] || `hsl(${Math.round((i * 137.507764) % 360)} 69% ${i % 2 ? 36 : 43}%)`; }
+function coreName(i,base) { return `C${i + Number(base)}`; }
+function groupLabel(ids,base) { return ids.length ? ids.map(i => coreName(i,base)).join(', ') : '无高负载核心'; }
+function clock(seconds) {
+  const whole = Math.max(0, Math.floor(seconds + 1e-8));
+  return `${String(Math.floor(whole / 60)).padStart(2,'0')}:${String(whole % 60).padStart(2,'0')}`;
+}
+function stageLabel(s) { return `阶段 ${s.stage} · ${s.target} 核`; }
+function percentage(frames,total) { return `${(100 * frames / total).toFixed(1)}%`; }
+
+function statsFor(d, segment, threshold, mode) {
+  const cores = d.cores, count = cores.length, hits = new Uint32Array(count);
+  const from = segment ? segment.start : 0, to = segment ? segment.end : d.time.length;
+  const candidates = [], byGroup = new Map();
+  const maskable = count <= 32;
+  let current = 0;
+  const byLoad = (a,b) => cores[b][current] - cores[a][current] || a - b;
+  const byID = (a,b) => a - b;
+  for (current = from; current < to; current++) {
+    candidates.length = 0;
+    for (let core = 0; core < count; core++) if (cores[core][current] >= threshold) {
+      hits[core]++;
+      candidates.push(core);
+    }
+    if (mode === 'top' && candidates.length > d.target[current]) {
+      candidates.sort(byLoad);
+      candidates.length = d.target[current];
+      candidates.sort(byID);
+    }
+    let key;
+    if (maskable) {
+      key = 0;
+      for (const id of candidates) key |= 1 << id;
+    } else key = candidates.join(',');
+    const found = byGroup.get(key);
+    if (found) found.count++;
+    else byGroup.set(key,{ids:candidates.slice(),count:1});
+  }
+  const compareGroup = (a,b) => {
+    if (a.count !== b.count) return b.count - a.count;
+    for (let i = 0; i < Math.min(a.ids.length,b.ids.length); i++) if (a.ids[i] !== b.ids[i]) return a.ids[i] - b.ids[i];
+    return a.ids.length - b.ids.length;
+  };
+  return {groups:[...byGroup.values()].sort(compareGroup),hits,total:to-from};
+}
+
+// Replay chart.
+// Classic script. Uses the shared coreColor(i), coreName(i, base), and clock(s).
+function replaySampleBound(time, value, lo, hi, upper = false) {
+  while (lo < hi) {
+    const mid = lo + ((hi - lo) >>> 1);
+    if (time[mid] < value || (upper && time[mid] === value)) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// Coordinates are in the caller's current canvas units (CSS px for replay),
+// independent of the backing-store DPR. Optional view.start/end limit the
+// sample indices to [start,end), e.g. for a single-stage share image.
+function drawSeries(ctx, d, series, view, rect, styleFn) {
+  const {time} = d;
+  const {from, to, start = 0, end = time.length} = view;
+  const {x, y, w, h} = rect;
+  if (end <= start || to <= from || w <= 0 || h <= 0) return;
+
+  const first = replaySampleBound(time, from, start, end);
+  const after = replaySampleBound(time, to, first, end, true);
+  // Retain at most one sample on either side for continuous clipping at the
+  // viewport edges, but never borrow samples from an adjacent stage.
+  const begin = Math.max(start, first - 1);
+  const finish = Math.min(end, after + 1);
+  const scaleX = w / (to - from);
+  const scaleY = h / 100;
+  const bottom = y + h;
+  const lines = [];
+  for (let core = 0; core < series.length; core++) {
+    const style = styleFn(core);
+    if (style && style.alpha > 0 && style.width > 0) lines.push({values: series[core], style});
+  }
+  if (!lines.length) return;
+  // Draw faint context first so it cannot wash out the highlighted cores.
+  lines.sort((a, b) => a.style.alpha - b.style.alpha);
+
+  // Use one column per CSS pixel. Compute time-bin
+  // boundaries once (actual timestamps, not frame numbers), then scan each
+  // selected core contiguously. Each nonempty column contributes at most
+  // two vertices; their temporal order preserves the direction of spikes.
+  const columns = Math.max(1, Math.ceil(w));
+  let cuts;
+  if (after - first > columns) {
+    cuts = new Int32Array(columns + 1);
+    cuts[0] = first;
+    const step = (to - from) / columns;
+    let i = first;
+    for (let col = 1; col < columns; col++) {
+      const limit = from + col * step;
+      while (i < after && time[i] < limit) i++;
+      cuts[col] = i;
+    }
+    cuts[columns] = after;
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.setLineDash([]);
+  ctx.lineJoin = 'bevel';
+  ctx.lineCap = 'butt';
+  const columnWidth = w / columns;
+  for (const {values, style} of lines) {
+    ctx.globalAlpha = style.alpha;
+    ctx.strokeStyle = style.color;
+    ctx.lineWidth = style.width;
+    ctx.beginPath();
+    const startX = x + (time[begin] - from) * scaleX;
+    const startY = bottom - values[begin] * scaleY;
+    if (finish - begin === 1) {
+      ctx.moveTo(startX - 1.5, startY);
+      ctx.lineTo(startX + 1.5, startY);
+    } else {
+      ctx.moveTo(startX, startY);
+      if (cuts) {
+        for (let col = 0; col < columns; col++) {
+          const lo = cuts[col], hi = cuts[col + 1];
+          if (hi <= lo) continue;
+          let min = values[lo], max = min, minAt = lo, maxAt = lo;
+          for (let i = lo + 1; i < hi; i++) {
+            const value = values[i];
+            if (value < min) { min = value; minAt = i; }
+            if (value > max) { max = value; maxAt = i; }
+          }
+          const px = hi - lo === 1 ? x + (time[lo] - from) * scaleX : x + (col + 0.5) * columnWidth;
+          if (minAt <= maxAt) {
+            ctx.lineTo(px, bottom - min * scaleY);
+            if (minAt !== maxAt) ctx.lineTo(px, bottom - max * scaleY);
+          } else {
+            ctx.lineTo(px, bottom - max * scaleY);
+            ctx.lineTo(px, bottom - min * scaleY);
+          }
+        }
+        const last = finish - 1;
+        ctx.lineTo(x + (time[last] - from) * scaleX, bottom - values[last] * scaleY);
+      } else {
+        for (let i = begin + 1; i < finish; i++) {
+          ctx.lineTo(x + (time[i] - from) * scaleX, bottom - values[i] * scaleY);
+        }
+      }
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// Centered time window; trailing/leading edge windows shrink, and averaging
+// never mixes different stages. Each sample enters and leaves one sum once.
+function replaySmoothedSeries(d, seconds) {
+  const {time, cores, segments} = d;
+  const left = new Int32Array(time.length);
+  const right = new Int32Array(time.length);
+  const radius = seconds / 2;
+  for (const {start, end} of segments) {
+    let lo = start, hi = start;
+    for (let i = start; i < end; i++) {
+      const t = time[i];
+      while (time[lo] < t - radius) lo++;
+      while (hi < end && time[hi] <= t + radius) hi++;
+      left[i] = lo;
+      right[i] = hi;
+    }
+  }
+  return cores.map(raw => {
+    const out = new Float32Array(raw.length);
+    for (const {start, end} of segments) {
+      let lo = start, hi = start, sum = 0;
+      for (let i = start; i < end; i++) {
+        while (hi < right[i]) sum += raw[hi++];
+        while (lo < left[i]) sum -= raw[lo++];
+        out[i] = sum / (hi - lo);
+      }
+    }
+    return out;
+  });
+}
+
+// HTML/CSS: both canvases absolutely fill the same positioned plot, with
+// overlay above canvas. Tooltip is an absolute, pointer-events:none sibling.
+// Optional plot CSS colors: --chart-ink, --chart-grid, --chart-guide,
+// --chart-crosshair. The overlay canvas is the pointer/wheel event target.
+function makeReplayChart({canvas, overlay, tooltip, changed}) {
+  const ctx = canvas.getContext('2d');
+  const front = overlay.getContext('2d');
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const font = 'system-ui, sans-serif';
+  const plot = overlay.parentElement;
+  overlay.style.touchAction = 'none';
+  overlay.style.cursor = 'crosshair';
+  tooltip.style.boxSizing = 'border-box';
+  tooltip.hidden = true;
+
+  let d = null, segment = null, series = null;
+  let smoothing = 0, base = 0, visible = null, focus = null;
+  let smoothCache = null, smoothSeconds = 0, styles = [];
+  let from = 0, to = 1, domainFrom = 0, domainTo = 1;
+  let width = 0, height = 0, contentScaleX = 1, contentScaleY = 1;
+  let rect = null, guideColor = '#647d9a';
+  let pointer = null, drag = null;
+  let tipSample = -1, tipWidth = 0, tipHeight = 0;
+  let chartDirty = true, frame = null;
+
+  function queue(repaint = true) {
+    if (repaint) chartDirty = true;
+    if (frame === null) frame = requestAnimationFrame(() => { frame = null; render(); });
+  }
+  function updateView(nextFrom, nextTo, clearTip = false) {
+    const didChange = from !== nextFrom || to !== nextTo;
+    from = nextFrom;
+    to = nextTo;
+    if (clearTip) pointer = null;
+    queue();
+    if (didChange) changed?.();
+  }
+  function panZoom(start, span) {
+    if (span >= domainTo - domainFrom) {
+      if (from !== domainFrom || to !== domainTo) updateView(domainFrom, domainTo);
+      return;
+    }
+    const a = clamp(start, domainFrom, domainTo - span);
+    const b = Math.min(domainTo, a + span);
+    if (a !== from || b !== to) updateView(a, b);
+  }
+  function cancelDrag() {
+    if (!drag) return;
+    const {id} = drag;
+    drag = null;
+    overlay.style.cursor = 'crosshair';
+    if (overlay.hasPointerCapture(id)) overlay.releasePointerCapture(id);
+  }
+  function setSegment(next) {
+    cancelDrag();
+    segment = next;
+    domainFrom = d ? (next || d.segments[0]).from : 0;
+    domainTo = d ? (next || d.segments[d.segments.length - 1]).to : 1;
+    updateView(domainFrom, domainTo, true);
+  }
+  function selectSeries() {
+    if (!d || !smoothing) { series = d?.cores || null; return; }
+    if (!smoothCache || smoothSeconds !== smoothing) {
+      smoothCache = replaySmoothedSeries(d, smoothing);
+      smoothSeconds = smoothing;
+    }
+    series = smoothCache;
+  }
+  function updateStyles() {
+    styles = d ? d.cores.map((_, core) => {
+      if (visible && !visible.has(core)) return null;
+      const active = focus?.has(core);
+      return {color: coreColor(core), width: active ? 2 : 1.25, alpha: !focus ? 0.88 : active ? 1 : 0.14};
+    }) : [];
+  }
+  const styleFor = core => styles[core];
+  function load(data) {
+    d = data;
+    smoothCache = null;
+    selectSeries();
+    updateStyles();
+    setSegment(null);
+  }
+  function setOptions(options) {
+    if ('smoothing' in options) smoothing = Number.isFinite(options.smoothing) && options.smoothing > 0 ? options.smoothing : 0;
+    if ('base' in options) base = options.base === 1 ? 1 : 0;
+    if ('visible' in options) visible = options.visible == null ? null : new Set(options.visible);
+    if ('focus' in options) focus = options.focus == null ? null : new Set(options.focus);
+    selectSeries();
+    updateStyles();
+    tipSample = -1;
+    queue();
+  }
+  function reset() {
+    cancelDrag();
+    updateView(domainFrom, domainTo, true);
+  }
+
+  function fit() {
+    const bounds = overlay.getBoundingClientRect();
+    width = bounds.width;
+    height = bounds.height;
+    const dpr = window.devicePixelRatio || 1;
+    const pixelsWide = Math.max(1, Math.round(width * dpr));
+    const pixelsHigh = Math.max(1, Math.round(height * dpr));
+    for (const layer of [canvas, overlay]) {
+      if (layer.width !== pixelsWide) layer.width = pixelsWide;
+      if (layer.height !== pixelsHigh) layer.height = pixelsHigh;
+    }
+    contentScaleX = width ? pixelsWide / width : 1;
+    contentScaleY = height ? pixelsHigh / height : 1;
+    ctx.setTransform(contentScaleX, 0, 0, contentScaleY, 0, 0);
+    front.setTransform(contentScaleX, 0, 0, contentScaleY, 0, 0);
+    tipSample = -1;
+  }
+  function timeTicks(span, maxTicks) {
+    const raw = span / maxTicks;
+    const unit = 10 ** Math.floor(Math.log10(raw));
+    const steps = [1, 2, 2.5, 5, 10];
+    return steps.find(step => step * unit >= raw) * unit;
+  }
+  function tickText(t, step) {
+    if (step >= 60) return clock(t);
+    const decimals = Math.min(6, Math.max(0, -Math.floor(Math.log10(step)) + (step / (10 ** Math.floor(Math.log10(step))) === 2.5 ? 1 : 0)));
+    return `${t.toFixed(decimals)}s`;
+  }
+  function paintChart() {
+    fit();
+    ctx.clearRect(0, 0, width, height);
+    rect = null;
+    if (!d || width < 100 || height < 90) return;
+    const palette = getComputedStyle(plot);
+    const color = (key, fallback) => palette.getPropertyValue(key).trim() || fallback;
+    const ink = color('--chart-ink', '#405a77');
+    const grid = color('--chart-grid', '#dce6f3');
+    const guide = color('--chart-guide', '#8198b4');
+    guideColor = color('--chart-crosshair', '#405a77');
+    const x = 49, y = segment ? 15 : 30;
+    const w = width - x - 16, h = height - y - 32;
+    const right = x + w, bottom = y + h;
+    rect = {x, y, w, h};
+    const scale = w / (to - from);
+    ctx.font = `12px ${font}`;
+    ctx.fillStyle = ink;
+    ctx.strokeStyle = grid;
+    ctx.lineWidth = 1;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.beginPath();
+    for (let value = 0; value <= 100; value += 25) {
+      const py = bottom - h * value / 100;
+      ctx.moveTo(x, py);
+      ctx.lineTo(right, py);
+      ctx.fillText(`${value}%`, x - 8, py);
+    }
+    const origin = segment ? segment.from : 0;
+    const step = timeTicks(to - from, Math.max(2, Math.floor(w / 75)));
+    const firstTick = Math.ceil((from - origin) / step - 1e-8);
+    const lastTick = Math.floor((to - origin) / step + 1e-8);
+    ctx.textAlign = 'center';
+    for (let i = firstTick; i <= lastTick; i++) {
+      const t = i * step;
+      const px = x + (t + origin - from) * scale;
+      ctx.moveTo(px, y);
+      ctx.lineTo(px, bottom);
+      ctx.fillText(tickText(t, step), px, bottom + 16);
+    }
+    ctx.stroke();
+
+    const window = segment ? {from, to, start: segment.start, end: segment.end} : {from, to};
+    drawSeries(ctx, d, series, window, rect, styleFor);
+    if (!segment) {
+      // A stage label occupies its own band; fall back to the shorter label
+      // rather than overlap its neighbour as the overview zoom changes.
+      ctx.strokeStyle = guide;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      for (let i = 0; i < d.segments.length; i++) {
+        const s = d.segments[i];
+        const next = d.segments[i + 1];
+        if ((next ? next.from : domainTo) <= from || s.from >= to) continue;
+        const left = x + (Math.max(s.from, from) - from) * scale;
+        const end = x + (Math.min(next ? next.from : domainTo, to) - from) * scale;
+        if (i && s.from > from) {
+          ctx.moveTo(left, y);
+          ctx.lineTo(left, bottom);
+        }
+        let label = `阶段 ${s.stage} · ${s.target} 核`;
+        if (ctx.measureText(label).width + 10 > end - left) label = `${s.target} 核`;
+        if (ctx.measureText(label).width + 6 <= end - left) ctx.fillText(label, (left + end) / 2, y / 2);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  function inside(p) {
+    return rect && p && p.x >= rect.x && p.x <= rect.x + rect.w && p.y >= rect.y && p.y <= rect.y + rect.h;
+  }
+  function point(event) {
+    const b = overlay.getBoundingClientRect();
+    return {x: event.clientX - b.left, y: event.clientY - b.top};
+  }
+  function updateTooltip(sample) {
+    if (sample === tipSample) return;
+    tipSample = sample;
+    const t = d.time[sample];
+    const precision = clamp(Math.ceil(Math.log10(d.fps)) + 1, 2, 6);
+    const heading = document.createElement('strong');
+    const stamp = segment ? `阶段内 ${(t - segment.from).toFixed(precision)}s` : `${t.toFixed(precision)}s`;
+    heading.textContent = `${stamp} · 阶段 ${d.stage[sample]} · ${d.target[sample]} 核`;
+    const rows = document.createElement('section');
+    const readings = [];
+    for (let core = 0; core < series.length; core++) {
+      if (styles[core]) readings.push({core, value: series[core][sample]});
+    }
+    readings.sort((a, b) => (b.value - a.value) || (a.core - b.core));
+    if (smoothing && readings.length) heading.textContent += ' · 平滑';
+    // Pack the descending readings left-to-right onto more columns when
+    // needed so 24 cores remain readable even in a short plot.
+    const maxRows = Math.max(1, Math.floor((height - 72) / 18));
+    const maxCols = Math.max(1, Math.floor((width - 38) / 98));
+    const columns = clamp(Math.ceil(readings.length / maxRows), 1, maxCols);
+    rows.style.cssText = `display:grid;grid-template-columns:repeat(${columns},minmax(84px,1fr));column-gap:14px`;
+    for (const {core, value} of readings.slice(0, columns * maxRows)) {
+      const row = document.createElement('div');
+      row.className = 'replay-tip-row';
+      row.style.cssText = 'display:flex;justify-content:space-between;gap:6px;line-height:18px';
+      const name = document.createElement('span');
+      name.textContent = coreName(core, base);
+      name.style.color = styles[core].color;
+      const number = document.createElement('span');
+      number.textContent = `${value.toFixed(1)}%`;
+      row.append(name, number);
+      rows.append(row);
+    }
+    const hiddenCount = readings.length - columns * maxRows;
+    const note = document.createElement('small');
+    if (!readings.length) note.textContent = '没有显示的核心';
+    else if (hiddenCount > 0) note.textContent = `另有 ${hiddenCount} 个较低读数`;
+    tooltip.replaceChildren(heading, rows);
+    if (note.textContent) tooltip.append(note);
+    tipWidth = tooltip.offsetWidth;
+    tipHeight = tooltip.offsetHeight;
+  }
+  function paintPointer() {
+    front.clearRect(0, 0, width, height);
+    if (drag || !inside(pointer)) { tooltip.hidden = true; return; }
+    const {x, y, w, h} = rect;
+    const t = from + (pointer.x - x) / w * (to - from);
+    const start = segment ? segment.start : 0;
+    const end = segment ? segment.end : d.time.length;
+    const next = replaySampleBound(d.time, t, start, end);
+    const sample = next === end || (next > start && t - d.time[next - 1] <= d.time[next] - t) ? next - 1 : next;
+    const snap = clamp(x + w * (d.time[sample] - from) / (to - from), x, x + w);
+    front.strokeStyle = guideColor;
+    front.lineWidth = 1;
+    front.setLineDash([4, 4]);
+    front.beginPath();
+    front.moveTo(snap, y);
+    front.lineTo(snap, y + h);
+    front.moveTo(x, pointer.y);
+    front.lineTo(x + w, pointer.y);
+    front.stroke();
+    tooltip.hidden = false;
+    updateTooltip(sample);
+    const gap = 12;
+    const nearX = pointer.x + tipWidth + gap <= width - 6 ? pointer.x + gap : pointer.x - tipWidth - gap;
+    const nearY = pointer.y + tipHeight + gap <= height - 6 ? pointer.y + gap : pointer.y - tipHeight - gap;
+    tooltip.style.left = `${clamp(nearX, 6, Math.max(6, width - tipWidth - 6))}px`;
+    tooltip.style.top = `${clamp(nearY, 6, Math.max(6, height - tipHeight - 6))}px`;
+  }
+  function render() {
+    if (chartDirty) { chartDirty = false; paintChart(); }
+    paintPointer();
+  }
+  function drawNow() {
+    const start = performance.now();
+    if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
+    chartDirty = true;
+    render();
+    return performance.now() - start;
+  }
+
+  overlay.addEventListener('wheel', event => {
+    const p = point(event);
+    if (!inside(p)) return;
+    event.preventDefault();
+    if (drag) return;
+    pointer = p;
+    const span = to - from;
+    const position = (p.x - rect.x) / rect.w;
+    const minSpan = Math.min(domainTo - domainFrom, 2 / d.fps);
+    const multiplier = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1;
+    const factor = Math.exp(clamp(event.deltaY * multiplier * 0.002, -2, 2));
+    const nextSpan = clamp(span * factor, minSpan, domainTo - domainFrom);
+    panZoom(from + position * (span - nextSpan), nextSpan);
+    queue(false);
+  }, {passive: false});
+  overlay.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0 || drag) return;
+    const p = point(event);
+    if (!inside(p)) return;
+    drag = {id: event.pointerId, x: p.x, from, span: to - from, width: rect.w};
+    pointer = null;
+    overlay.setPointerCapture(event.pointerId);
+    overlay.style.cursor = 'grabbing';
+    queue(false);
+  });
+  overlay.addEventListener('pointermove', event => {
+    if (!event.isPrimary) return;
+    const p = point(event);
+    if (drag) {
+      if (event.pointerId === drag.id) panZoom(drag.from - (p.x - drag.x) * drag.span / drag.width, drag.span);
+    } else if (event.pointerType !== 'touch') {
+      pointer = p;
+      queue(false);
+    }
+  });
+  function stop(event) {
+    if (drag?.id !== event.pointerId) return;
+    cancelDrag();
+    pointer = event.type === 'pointerup' && event.pointerType !== 'touch' ? point(event) : null;
+    queue(false);
+  }
+  overlay.addEventListener('pointerup', stop);
+  overlay.addEventListener('pointercancel', stop);
+  overlay.addEventListener('lostpointercapture', stop);
+  overlay.addEventListener('pointerleave', () => { pointer = null; queue(false); });
+  overlay.addEventListener('dblclick', event => { if (inside(point(event))) reset(); });
+  const resize = () => queue();
+  new ResizeObserver(resize).observe(plot);
+  window.addEventListener('resize', resize);
+  queue();
+
+  return {load, setSegment, setOptions, reset, drawNow, view: () => ({from, to})};
+}
+
+
+// Share cards and ZIP serialization.
+const zipCRCTable = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < table.length; i++) {
+    let value = i;
+    for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
+    table[i] = value;
+  }
+  return table;
+})();
+
+function zipCRCUpdate(value, bytes) {
+  for (let i = 0; i < bytes.length; i++) value = (value >>> 8) ^ zipCRCTable[(value ^ bytes[i]) & 255];
+  return value;
+}
+
+function crc32(bytes) {
+  return (zipCRCUpdate(0xffffffff, bytes) ^ 0xffffffff) >>> 0;
+}
+
+async function zipStore(entries) {
+  // Classic, single-disk ZIP (no ZIP64, compression, or data descriptors).
+  const limit = 0xfffffffe;
+  if (entries.length > 0xffff) throw new RangeError('ZIP 条目过多');
+  const encoder = new TextEncoder();
+  let localSize = 0;
+  let centralSize = 0;
+  const files = entries.map(({name, blob}) => {
+    if (!name || name.includes('\0')) throw new TypeError('ZIP 文件名无效');
+    const encoded = encoder.encode(name);
+    if (encoded.length > 0xffff) throw new RangeError('ZIP 文件名过长');
+    const offset = localSize;
+    localSize += 30 + encoded.length + blob.size;
+    centralSize += 46 + encoded.length;
+    if (localSize + centralSize + 22 > limit) throw new RangeError('导出文件超出标准 ZIP 容量');
+    return {encoded, blob, offset};
+  });
+
+  const parts = [];
+  const central = [];
+  const utf8 = 0x0800;
+  const dosDate = 0x0021; // 1980-01-01 00:00:00, independent of clock and time zone.
+  for (const {encoded, blob, offset} of files) {
+    // Hash in chunks; retain the Blob itself in the output, not a second copy of its payload.
+    let crc = 0xffffffff;
+    const reader = blob.stream().getReader();
+    try {
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        crc = zipCRCUpdate(crc, value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    crc = (crc ^ 0xffffffff) >>> 0;
+
+    const local = new Uint8Array(30 + encoded.length);
+    const l = new DataView(local.buffer);
+    l.setUint32(0, 0x04034b50, true);
+    l.setUint16(4, 20, true);
+    l.setUint16(6, utf8, true);
+    l.setUint16(12, dosDate, true);
+    l.setUint32(14, crc, true);
+    l.setUint32(18, blob.size, true);
+    l.setUint32(22, blob.size, true);
+    l.setUint16(26, encoded.length, true);
+    local.set(encoded, 30);
+    parts.push(local, blob);
+
+    const record = new Uint8Array(46 + encoded.length);
+    const c = new DataView(record.buffer);
+    c.setUint32(0, 0x02014b50, true);
+    c.setUint16(4, 20, true);
+    c.setUint16(6, 20, true);
+    c.setUint16(8, utf8, true);
+    c.setUint16(14, dosDate, true);
+    c.setUint32(16, crc, true);
+    c.setUint32(20, blob.size, true);
+    c.setUint32(24, blob.size, true);
+    c.setUint16(28, encoded.length, true);
+    c.setUint32(42, offset, true);
+    record.set(encoded, 46);
+    central.push(record);
+  }
+  const end = new Uint8Array(22);
+  const e = new DataView(end.buffer);
+  e.setUint32(0, 0x06054b50, true);
+  e.setUint16(8, files.length, true);
+  e.setUint16(10, files.length, true);
+  e.setUint32(12, centralSize, true);
+  e.setUint32(16, localSize, true);
+  return new Blob([...parts, ...central, end], {type: 'application/zip'});
+}
+
+function exportName(d, segment) {
+  const safe = (value, limit) => String(value ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9-]+/g, '_').slice(0, limit).replace(/^[-_]+|[-_]+$/g, '');
+  const model = safe(d.meta.model, 72) || 'CPU';
+  const ended = safe(d.meta.ended, 34);
+  // Frame offset distinguishes repeated stage IDs and repeated target counts in custom recordings.
+  return `CoreBurner_${model}${ended ? `_${ended}` : ''}_Stage${segment.stage}_${segment.target}C_F${segment.start}.png`;
+}
+
+const shareFont = (size, weight = 400) => `${weight} ${size}px system-ui, "Microsoft YaHei UI", sans-serif`;
+
+function shareWrap(ctx, text, width) {
+  const lines = [];
+  let line = '';
+  for (const word of text.trim().split(/\s+/)) {
+    const trial = line ? `${line} ${word}` : word;
+    if (ctx.measureText(trial).width <= width) {
+      line = trial;
+      continue;
+    }
+    if (line) lines.push(line);
+    if (ctx.measureText(word).width <= width) {
+      line = word;
+      continue;
+    }
+    line = '';
+    for (const char of word) {
+      if (line && ctx.measureText(line + char).width > width) {
+        lines.push(line);
+        line = '';
+      }
+      line += char;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function shareMetadata(ctx, d, segment, mode, threshold, duration) {
+  const x = 56;
+  const width = 1808;
+  ctx.fillStyle = '#3657a7';
+  ctx.font = shareFont(17, 700);
+  ctx.fillText('COREBURNER', x, 47);
+  const model = d.meta.model || '未知处理器';
+  let titleSize = 42;
+  ctx.font = shareFont(titleSize, 700);
+  let title = shareWrap(ctx, model, width);
+  if (title.length > 2) {
+    titleSize = 33;
+    ctx.font = shareFont(titleSize, 700);
+    title = shareWrap(ctx, model, width);
+  }
+  ctx.fillStyle = '#17243a';
+  let y = 64;
+  for (const line of title) {
+    ctx.fillText(line, x, y + titleSize);
+    y += titleSize + 7;
+  }
+
+  const items = [
+    ['阶段', `阶段 ${segment.stage} · ${segment.target} 核烤机`, 290],
+    ['阶段时长', `${duration.toFixed(duration < 1 ? 2 : 1)} 秒`, 208],
+    ['采样率', d.fps > 0 ? `${Number(d.fps.toFixed(2))} FPS` : '未确定', 182],
+    ['高负载规则', mode === 'top' ? `Top-${segment.target} · ≥ ${threshold}%` : `阈值 · ≥ ${threshold}%`, 440],
+    ['测试结束时间', d.meta.ended || '未记录', 688]
+  ];
+  let left = x;
+  let lines = 1;
+  y += 14;
+  for (const [label, value, span] of items) {
+    ctx.font = shareFont(16, 600);
+    ctx.fillStyle = '#5e6e85';
+    ctx.fillText(label, left, y);
+    ctx.font = shareFont(22, 600);
+    ctx.fillStyle = '#17243a';
+    const wrapped = shareWrap(ctx, value, span - 22);
+    wrapped.forEach((text, i) => ctx.fillText(text, left, y + 29 + 25 * i));
+    lines = Math.max(lines, wrapped.length);
+    left += span;
+  }
+  y += 29 + (lines - 1) * 25 + 23;
+  ctx.fillStyle = '#d7e1ee';
+  ctx.fillRect(x, y, width, 1);
+  return y + 16;
+}
+
+function shareLegend(ctx, colors, base, top) {
+  const x = 56;
+  const width = 1808;
+  const active = [];
+  for (let i = 0; i < colors.length; i++) if (colors[i]) active.push(i);
+  ctx.fillStyle = '#354660';
+  ctx.font = shareFont(17, 650);
+  ctx.fillText(`活跃核心 · ${active.length} / ${colors.length}`, x, top + 18);
+  if (active.length < colors.length) {
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#5c6e84';
+    ctx.fillText('浅灰细线：全程未达阈值', x + width, top + 18);
+    ctx.textAlign = 'left';
+  }
+  let y = top + 41;
+  if (!active.length) return y;
+
+  for (const size of [18, 15, 13]) {
+    ctx.font = shareFont(size, 550);
+    let cell = 0;
+    for (const id of active) cell = Math.max(cell, Math.ceil(ctx.measureText(coreName(id, base)).width) + 35);
+    const cols = Math.max(1, Math.floor(width / cell));
+    const rowHeight = size + 8;
+    const height = Math.ceil(active.length / cols) * rowHeight;
+    if (height > 143) continue;
+    active.forEach((id, i) => {
+      const left = x + (i % cols) * cell;
+      const row = y + Math.floor(i / cols) * rowHeight;
+      ctx.fillStyle = colors[id];
+      ctx.fillRect(left, row + 7, 16, 4);
+      ctx.fillStyle = '#354660';
+      ctx.fillText(coreName(id, base), left + 22, row + size);
+    });
+    return y + height;
+  }
+
+  // For very large machines, preserve a swatch for each ID in explicitly numbered ranges.
+  ctx.font = shareFont(15, 550);
+  ctx.fillStyle = '#5c6e84';
+  ctx.fillText('每格对应一核，按编号从左至右排列', x, y + 9);
+  y += 19;
+  const rangeSize = Math.max(64, Math.ceil(colors.length / 7 / 16) * 16);
+  const swatchStart = x + 158;
+  const step = Math.min(20, (width - 158) / rangeSize);
+  for (let first = 0; first < colors.length; first += rangeSize) {
+    const end = Math.min(first + rangeSize, colors.length);
+    ctx.fillStyle = '#354660';
+    ctx.fillText(end - first === 1 ? coreName(first, base) : `${coreName(first, base)}–${coreName(end - 1, base)}`, x, y + 14);
+    for (let i = first; i < end; i++) {
+      ctx.fillStyle = colors[i] || '#d5deea';
+      ctx.fillRect(swatchStart + (i - first) * step, y + 3, step * 0.86, 11);
+    }
+    y += 17;
+  }
+  return y;
+}
+
+function shareAxes(ctx, plot, duration, labels) {
+  const {x, y, w, h} = plot;
+  const bottom = y + h;
+  if (!labels) {
+    ctx.fillStyle = '#f8fafd';
+    ctx.fillRect(x, y, w, h);
+    ctx.beginPath();
+  } else {
+    ctx.font = shareFont(18, 550);
+    ctx.fillStyle = '#51647e';
+  }
+  for (let value = 0; value <= 100; value += 20) {
+    const py = Math.round(bottom - value * h / 100) + 0.5;
+    if (labels) {
+      ctx.textAlign = 'right';
+      ctx.fillText(`${value}%`, x - 13, py + 6);
+    } else {
+      ctx.moveTo(x, py);
+      ctx.lineTo(x + w, py);
+    }
+  }
+  const rough = Math.max(0.01, duration / 6);
+  const magnitude = 10 ** Math.floor(Math.log10(rough));
+  const scale = rough / magnitude;
+  const step = magnitude * (scale <= 1 ? 1 : scale <= 2 ? 2 : scale <= 5 ? 5 : 10);
+  const decimals = Math.max(0, -Math.floor(Math.log10(step)));
+  for (let i = 0; i * step <= duration + step * 1e-8; i++) {
+    const seconds = i * step;
+    const px = Math.min(x + w, Math.round(x + w * seconds / duration)) + 0.5;
+    if (labels) {
+      const suffix = decimals ? seconds.toFixed(decimals).split('.')[1] : '';
+      ctx.textAlign = i === 0 ? 'left' : px > x + w - 42 ? 'right' : 'center';
+      ctx.fillText(clock(Math.floor(seconds + 1e-8)) + (suffix ? `.${suffix}` : ''), px, bottom + 32);
+    } else {
+      ctx.moveTo(px, y);
+      ctx.lineTo(px, bottom);
+    }
+  }
+  if (!labels) {
+    ctx.strokeStyle = '#dce4ef';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  } else {
+    ctx.textAlign = 'left';
+    ctx.fillText('核心占用率', x, y - 16);
+    ctx.textAlign = 'center';
+    ctx.fillText('阶段内时间', x + w / 2, bottom + 64);
+    ctx.textAlign = 'left';
+    ctx.strokeStyle = '#a0afc3';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+  }
+}
+
+function sharePieCard(ctx, plot, stats, base) {
+  const ranked = stats.groups.slice(0, 3);
+  const palette = ['#4861de', '#00877b', '#c36734'];
+  const rows = ranked.map((group, i) => ({
+    label: groupLabel(group.ids, base), count: group.count, color: palette[i], rank: `#${i + 1}`
+  }));
+  const rest = stats.total - ranked.reduce((sum, group) => sum + group.count, 0);
+  if (rest > 0) rows.push({label: '其他', count: rest, color: '#c4cdda', rank: ''});
+  for (const row of rows) row.percent = `${(row.count * 100 / stats.total).toFixed(1)}%`;
+
+  const pad = 24;
+  const diagramWidth = 170;
+  const titleHeight = 62;
+  const layout = (width, font) => {
+    ctx.font = shareFont(font, 550);
+    const height = font + 5;
+    const lineWidth = width - 2 * pad - diagramWidth - 68 - 61;
+    let contentHeight = 0;
+    for (const row of rows) {
+      row.lines = shareWrap(ctx, row.label, lineWidth);
+      row.height = Math.max(font + 13, row.lines.length * height + 8);
+      contentHeight += row.height;
+    }
+    contentHeight = Math.max(contentHeight, 142);
+    return {width, font, height, contentHeight, totalHeight: titleHeight + contentHeight + 20};
+  };
+  const preferredHeight = plot.h * 0.54;
+  let card = layout(638, 20);
+  for (const [width, font] of [[818, 20], [1042, 19], [1266, 18]]) {
+    if (card.totalHeight <= preferredHeight) break;
+    card = layout(width, font);
+  }
+  if (card.totalHeight > plot.h - 44) {
+    card = layout(plot.w - 48, 17);
+    while (card.totalHeight > plot.h - 44 && card.font > 8) card = layout(card.width, card.font - 1);
+  }
+
+  const x = plot.x + plot.w - card.width - 22;
+  const y = plot.y + plot.h - card.totalHeight - 22;
+  const contentY = y + titleHeight;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x, y, card.width, card.totalHeight, 18);
+  ctx.shadowColor = 'rgba(27,46,78,0.22)';
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 8;
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = '#dce5f0';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#17243a';
+  ctx.font = shareFont(23, 700);
+  ctx.fillText('高负载核心组 · 前三', x + pad, y + 38);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#5c6e84';
+  ctx.font = shareFont(16, 550);
+  ctx.fillText(`${stats.total} 帧`, x + card.width - pad, y + 38);
+  ctx.textAlign = 'left';
+
+  const cx = x + pad + 69;
+  const cy = contentY + card.contentHeight / 2;
+  const radius = 68;
+  const start = -Math.PI / 2;
+  let covered = 0;
+  for (const row of rows) {
+    const angle = start + 2 * Math.PI * covered / stats.total;
+    covered += row.count;
+    const next = start + 2 * Math.PI * covered / stats.total;
+    ctx.fillStyle = row.color;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, radius, angle, next);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  const listX = x + pad + diagramWidth;
+  const rowsHeight = rows.reduce((sum, row) => sum + row.height, 0);
+  let rowY = contentY + (card.contentHeight - rowsHeight) / 2;
+  for (const row of rows) {
+    const baseline = rowY + card.font + 2;
+    ctx.fillStyle = row.color;
+    ctx.beginPath();
+    ctx.arc(listX + 6, baseline - card.font * 0.34, 5, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.fillStyle = '#5c6e84';
+    ctx.font = shareFont(card.font, 600);
+    ctx.fillText(row.rank, listX + 20, baseline);
+    ctx.fillStyle = '#273751';
+    ctx.font = shareFont(card.font, 550);
+    row.lines.forEach((line, i) => ctx.fillText(line, listX + 57, baseline + i * card.height));
+    ctx.textAlign = 'right';
+    ctx.font = shareFont(card.font, 700);
+    ctx.fillText(row.percent, x + card.width - pad, baseline);
+    ctx.textAlign = 'left';
+    rowY += row.height;
+  }
+  ctx.restore();
+}
+
+async function renderShare(d, segment, {threshold, mode, base}) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1920;
+  canvas.height = 1080;
+  const ctx = canvas.getContext('2d', {alpha: false});
+  if (!ctx) throw new Error('浏览器无法创建 PNG 画布');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#3657a7';
+  ctx.fillRect(0, 0, canvas.width, 6);
+
+  const stats = statsFor(d, segment, threshold, mode);
+  const colors = d.cores.map((_, core) => stats.hits[core] ? coreColor(core) : null);
+  const from = segment.from;
+  const to = segment.to > from ? segment.to : from + 1 / (d.fps || 1);
+  const duration = to - from;
+  const legendTop = shareMetadata(ctx, d, segment, mode, threshold, duration);
+  const plotY = shareLegend(ctx, colors, base, legendTop) + 50;
+  const plot = {x: 112, y: plotY, w: 1752, h: 980 - plotY};
+  shareAxes(ctx, plot, duration, false);
+  const idleStyle = {color: '#75869e', width: 1.1, alpha: 0.22};
+  ctx.save();
+  drawSeries(ctx, d, d.cores, {from, to, start: segment.start, end: segment.end}, plot, core => colors[core]
+    ? {color: colors[core], width: 1.85, alpha: 0.95} : idleStyle);
+  ctx.restore();
+  shareAxes(ctx, plot, duration, true);
+  sharePieCard(ctx, plot, stats, base);
+
+  return new Promise((resolve, reject) => canvas.toBlob(blob => {
+    if (blob) resolve(blob);
+    else reject(new Error('PNG 编码失败'));
+  }, 'image/png'));
+}
+
+// Local file import, statistics controls and downloads.
+function initReplay() {
+  const $ = id => document.getElementById(id);
+  const setText = (id,text) => { $(id).textContent = text; };
+  const make = (tag,text,className) => {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  };
+  const svg = (tag,attrs) => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+    return node;
+  };
+  const chart = makeReplayChart({canvas:$('chart'),overlay:$('overlay'),tooltip:$('tooltip')});
+  const settings = {threshold:70,mode:'threshold',base:0,smoothing:0};
+  const thresholds = {threshold:70,top:50};
+  const pageSize = 12;
+  let data, selected = null, summary, criterionUpdate = 0, page = 0;
+  let activeOnly = false, focus = null, group = null, hidden = new Set(), loadID = 0, exporting = false;
+  let dragDepth = 0;
+
+  function status(text,note = false) {
+    $('status').hidden = !text;
+    $('status').classList.toggle('note',note);
+    setText('status',text);
+  }
+  function syncChart() {
+    const visible = new Set();
+    const names = $('legend').children;
+    for (let i = 0; i < data.cores.length; i++) {
+      const checked = Boolean(focus?.has(i)) || ((!activeOnly || summary.hits[i] > 0) && !hidden.has(i));
+      if (checked) visible.add(i);
+      names[i].setAttribute('aria-pressed',String(checked));
+      names[i].classList.toggle('focused',Boolean(focus?.has(i)));
+    }
+    chart.setOptions({smoothing:settings.smoothing,base:settings.base,visible,focus});
+    const note = $('focusNote');
+    note.hidden = group === null && !focus && !activeOnly;
+    note.textContent = focus ? `高亮：${groupLabel([...focus],settings.base)}` :
+      group !== null ? '该组合没有高负载核心可高亮。' :
+      (visible.size ? `显示 ${visible.size} 个活跃核心` : '该视图没有核心达到阈值。');
+    $('showActive').setAttribute('aria-pressed',String(activeOnly));
+  }
+
+  function paintLegend() {
+    const legend = $('legend');
+    legend.replaceChildren(...data.cores.map((_,i) => {
+      const label = coreName(i,settings.base);
+      const button = make('button',undefined,'core-btn');
+      const dot = make('span',undefined,'dot');
+      dot.style.setProperty('--dot',coreColor(i));
+      button.append(dot,make('span',label));
+      button.setAttribute('aria-label',`${label} 曲线`);
+      button.title = `${label}：点击高亮，再点隐藏`;
+      button.onclick = () => {
+        group = null;
+        if (hidden.has(i) || (activeOnly && summary.hits[i] === 0)) {
+          if (activeOnly && summary.hits[i] === 0) { activeOnly = false; hidden.clear(); }
+          hidden.delete(i);
+          focus = new Set([i]);
+        } else if (focus?.size === 1 && focus.has(i)) {
+          hidden.add(i);
+          focus = null;
+        } else focus = new Set([i]);
+        syncChart(); markGroups();
+      };
+      return button;
+    }));
+  }
+
+  function markGroups() {
+    for (const node of $('workspace').querySelectorAll('[data-group]')) {
+      const pressed = String(group) === node.dataset.group;
+      node.setAttribute('aria-pressed',String(pressed));
+      if (node.parentElement?.parentElement?.tagName === 'TR') node.parentElement.parentElement.classList.toggle('selected',pressed);
+    }
+  }
+  function pickGroup(key,ids) {
+    if (group === key) { group = null; focus = null; }
+    else { group = key; focus = ids.length ? new Set(ids) : null; }
+    if (typeof group === 'number' && Math.floor(group / pageSize) !== page) {
+      page = Math.floor(group / pageSize);
+      paintRows();
+    }
+    syncChart(); markGroups();
+  }
+
+  function paintPie() {
+    const key = $('pieKey'), pie = $('pie');
+    pie.replaceChildren(); key.replaceChildren();
+    const slices = summary.groups.slice(0,6).map((g,i) => ({...g,key:i,label:groupLabel(g.ids,settings.base)}));
+    if (summary.groups.length > slices.length) {
+      const ids = new Set();
+      let count = 0;
+      for (let i = slices.length; i < summary.groups.length; i++) {
+        const g = summary.groups[i];
+        count += g.count;
+        for (const id of g.ids) ids.add(id);
+      }
+      slices.push({key:'other',ids:[...ids].sort((a,b) => a-b),label:'其他组合',count});
+    }
+    const center = 87, radius = 83;
+    let used = 0;
+    for (let i = 0; i < slices.length; i++) {
+      const s = slices[i], color = piePalette[i], pct = percentage(s.count,summary.total);
+      const begin = 2 * Math.PI * (used / summary.total) - Math.PI / 2;
+      used += s.count;
+      const end = 2 * Math.PI * (used / summary.total) - Math.PI / 2;
+      const pt = a => `${center + radius * Math.cos(a)},${center + radius * Math.sin(a)}`;
+      const node = slices.length === 1 ? svg('circle',{cx:center,cy:center,r:radius}) : svg('path',{
+        d:`M${center},${center} L${pt(begin)} A${radius},${radius} 0 ${end-begin > Math.PI ? 1 : 0} 1 ${pt(end)} Z`
+      });
+      node.setAttribute('fill',color); node.setAttribute('class','slice');
+      node.setAttribute('tabindex','0'); node.setAttribute('role','button');
+      node.setAttribute('aria-label',`${s.label}，${pct}`);
+      node.dataset.group = s.key;
+      const title = svg('title',{}); title.textContent = `${s.label} · ${pct}`; node.append(title);
+      node.onclick = () => pickGroup(s.key,s.ids);
+      node.onkeydown = event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); node.onclick(); }
+      };
+      pie.append(node);
+      const dot = make('span',undefined,'dot'); dot.style.setProperty('--dot',color);
+      const button = make('button'); button.dataset.group = s.key; button.onclick = node.onclick;
+      button.append(dot,make('span',s.label),make('strong',pct,'value'));
+      const item = make('li'); item.append(button); key.append(item);
+    }
+  }
+
+  function paintRows() {
+    const body = $('rows');
+    body.replaceChildren();
+    const begin = page * pageSize, end = Math.min(begin + pageSize,summary.groups.length);
+    for (let i = begin; i < end; i++) {
+      const g = summary.groups[i], tr = make('tr'), cell = make('td');
+      const button = make('button',groupLabel(g.ids,settings.base),'group-btn');
+      button.dataset.group = i;
+      tr.onclick = () => pickGroup(i,g.ids);
+      cell.append(button);
+      tr.append(make('td',String(i+1),'num'),cell,make('td',percentage(g.count,summary.total),'num'),
+        make('td',`${(g.count / data.fps).toFixed(2)} s`,'num'),make('td',String(g.count),'num'));
+      body.append(tr);
+    }
+    const pages = Math.ceil(summary.groups.length / pageSize);
+    $('pageControls').hidden = pages <= 1;
+    $('prev').disabled = page === 0; $('next').disabled = page + 1 >= pages;
+    setText('pageInfo',`${begin+1}–${end} / ${summary.groups.length} 组`);
+    markGroups();
+  }
+
+  function paintCoreTally() {
+    $('coreTally').replaceChildren(...Array.from(summary.hits, (hits,i) => {
+      const row = make('div'), label = coreName(i,settings.base);
+      const meter = make('meter'); meter.max = summary.total; meter.value = hits;
+      meter.setAttribute('aria-label',`${label} 高负载时间占比`);
+      meter.style.setProperty('--dot',coreColor(i));
+      row.append(make('span',label),meter,make('span',percentage(hits,summary.total),'value'));
+      return row;
+    }));
+  }
+
+  function compute() {
+    if (!data) return;
+    summary = statsFor(data,selected,settings.threshold,settings.mode);
+    page = 0; group = null; focus = null;
+    const scope = selected ? stageLabel(selected) : '全部阶段';
+    setText('scope',`${scope} · ${summary.total.toLocaleString('zh-CN')} 帧 · ${summary.groups.length.toLocaleString('zh-CN')} 种组合`);
+    paintPie(); paintRows(); paintCoreTally(); syncChart();
+  }
+
+  function selectStage(segment) {
+    selected = segment;
+    chart.setSegment(segment);
+    for (const [i,button] of Array.from($('stages').children).entries()) {
+      button.setAttribute('aria-pressed',String(i === 0 ? !segment : data.segments[i-1] === segment));
+    }
+    $('exportPNG').disabled = exporting || !segment;
+    if (!exporting) setText('exportStatus',segment ? stageLabel(segment) : '选择阶段后可导出单张图片。');
+    compute();
+  }
+
+  async function load(file) {
+    if (!file) return;
+    const id = ++loadID;
+    status(`正在读取 ${file.name}…`,true);
+    try {
+      if (!/\.csv$/i.test(file.name)) throw Error('请选择 CSV 文件。');
+      const text = await file.text();
+      if (id !== loadID) return;
+      const parsed = parseCSV(text,file.name);
+      data = parsed;
+      setText('model',data.meta.model);
+      setText('filename',data.meta.name);
+      $('metadata').replaceChildren(...[`${data.cores.length} 逻辑核心`, `测试范围 ${data.meta.range}`,
+        `约 ${Number(data.fps.toFixed(2))} FPS`, `结束于 ${data.meta.ended}`].map(text => make('span',text)));
+      $('stages').replaceChildren(...[null,...data.segments].map(segment => {
+        const button = make('button',segment ? stageLabel(segment) : '全部阶段','btn');
+        button.onclick = () => selectStage(segment);
+        return button;
+      }));
+      activeOnly = false; hidden.clear();
+      $('empty').hidden = true; $('workspace').hidden = false; $('headerActions').hidden = false;
+      paintLegend(); chart.load(data); selectStage(null);
+      status('');
+    } catch (error) {
+      if (id === loadID) status(error.message || '无法读取此文件。');
+    }
+  }
+
+  const fileInput = $('file');
+  document.querySelectorAll('[data-open]').forEach(button => button.onclick = () => fileInput.click());
+  fileInput.onchange = () => { const file = fileInput.files[0]; fileInput.value = ''; void load(file); };
+  const isFileDrag = event => event.dataTransfer?.types.includes('Files');
+  document.addEventListener('dragenter',event => {
+    if (!isFileDrag(event)) return;
+    event.preventDefault(); dragDepth++; $('shell').classList.add('dragging');
+  });
+  document.addEventListener('dragover',event => {
+    if (!isFileDrag(event)) return;
+    event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+  });
+  document.addEventListener('dragleave',event => {
+    if (!isFileDrag(event) || --dragDepth > 0) return;
+    dragDepth = 0; $('shell').classList.remove('dragging');
+  });
+  document.addEventListener('drop',event => {
+    if (!isFileDrag(event)) return;
+    event.preventDefault(); dragDepth = 0; $('shell').classList.remove('dragging');
+    void load(event.dataTransfer.files[0]);
+  });
+  $('reset').onclick = () => chart.reset();
+  $('smooth').onchange = event => { settings.smoothing = Number(event.target.value); syncChart(); };
+  $('base').onchange = event => {
+    settings.base = Number(event.target.value);
+    paintLegend(); paintPie(); paintRows(); paintCoreTally(); syncChart();
+  };
+  function clearFocus(showActive) {
+    activeOnly = showActive; hidden.clear(); focus = null; group = null;
+    syncChart(); markGroups();
+  }
+  $('showAll').onclick = () => clearFocus(false);
+  $('showActive').onclick = () => clearFocus(!activeOnly);
+  $('mode').onchange = event => {
+    settings.mode = event.target.value;
+    settings.threshold = thresholds[settings.mode];
+    $('threshold').value = settings.threshold;
+    setText('thresholdValue',`${settings.threshold}%`);
+    cancelAnimationFrame(criterionUpdate); compute();
+  };
+  $('threshold').oninput = event => {
+    settings.threshold = thresholds[settings.mode] = Number(event.target.value);
+    setText('thresholdValue',`${settings.threshold}%`);
+    cancelAnimationFrame(criterionUpdate); criterionUpdate = requestAnimationFrame(compute);
+  };
+  $('prev').onclick = () => { page--; paintRows(); };
+  $('next').onclick = () => { page++; paintRows(); };
+
+  function download(blob,name) {
+    const url = URL.createObjectURL(blob), anchor = make('a');
+    anchor.href = url; anchor.download = name;
+    document.body.append(anchor); anchor.click(); anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url),30_000);
+  }
+  async function exportFiles(batch) {
+    if (!data || exporting || (!batch && !selected)) return;
+    const d = data, stages = batch ? d.segments : [selected], options = {...settings};
+    const bar = $('exportProgress');
+    exporting = true;
+    $('exportPNG').disabled = $('exportZIP').disabled = true;
+    bar.hidden = false; bar.value = 0; bar.max = stages.length + Number(batch);
+    const entries = [];
+    try {
+      for (const segment of stages) {
+        setText('exportStatus',`正在生成 ${entries.length+1} / ${stages.length} · ${stageLabel(segment)}`);
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve,0)));
+        entries.push({name:exportName(d,segment),blob:await renderShare(d,segment,options)});
+        bar.value = entries.length;
+      }
+      if (batch) {
+        setText('exportStatus',`正在打包 ${entries.length} 张图片…`);
+        const zip = await zipStore(entries);
+        bar.value = bar.max;
+        download(zip,'CoreBurner-stages.zip');
+        setText('exportStatus',`已生成 ${entries.length} 张图片，开始下载 ZIP。`);
+      } else {
+        download(entries[0].blob,entries[0].name);
+        setText('exportStatus','分享图已生成，开始下载 PNG。');
+      }
+    } catch (error) {
+      setText('exportStatus',`导出失败：${error.message || '请重试。'}`);
+    } finally {
+      exporting = false; bar.hidden = true;
+      $('exportPNG').disabled = !selected; $('exportZIP').disabled = false;
+    }
+  }
+  $('exportPNG').onclick = () => void exportFiles(false);
+  $('exportZIP').onclick = () => void exportFiles(true);
+}
+
+if (typeof document !== 'undefined') initReplay();
+
+</script>
+</body>
+</html>
