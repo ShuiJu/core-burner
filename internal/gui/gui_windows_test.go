@@ -21,9 +21,8 @@ import (
 )
 
 const (
-	testButtonClick = 0x00f5 // BM_CLICK
-	testMinimize    = 6      // SW_MINIMIZE
-	testRestore     = 9      // SW_RESTORE
+	testMinimize = 6 // SW_MINIMIZE
+	testRestore  = 9 // SW_RESTORE
 )
 
 var (
@@ -91,13 +90,23 @@ func TestNativeGUIRepeatedTeardown(t *testing.T) {
 }
 
 func TestNativeGUIMinimized(t *testing.T) {
+	t.Run("Worker", func(t *testing.T) { testNativeGUIMinimized(t, runner.ModeWorker) })
+	t.Run("InProcess", func(t *testing.T) { testNativeGUIMinimized(t, runner.ModeInProcess) })
+}
+
+func testNativeGUIMinimized(t *testing.T, mode runner.ExecutionMode) {
+	t.Helper()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	a := newGUITestApp(t)
 	if a.cpu.LogicalCores < 2 {
 		t.Skip("the two-stage test requires at least two logical processors")
 	}
-	a.cfg.WorkerPath = buildGUITestWorker(t)
+	if mode == runner.ModeWorker {
+		a.cfg.WorkerPath = buildGUITestWorker(t)
+	} else {
+		a.cfg.WorkerPath = filepath.Join(t.TempDir(), "unavailable-worker.exe")
+	}
 	a.cfg.OutputDir = t.TempDir()
 	createGUITestWindow(t, a)
 	defer closeGUITestApp(a)
@@ -109,6 +118,30 @@ func TestNativeGUIMinimized(t *testing.T) {
 	defer watch.close()
 
 	c := a.controls
+	if worker, local := text(c.modeWorker), text(c.modeInProcess); worker != "独立子进程" || local != "同进程" {
+		t.Fatalf("mode button captions: got %q and %q", worker, local)
+	}
+	assertGUIMode(t, a, runner.ModeWorker, true, "Worker 未启动")
+	testSetFocus.Call(c.fps)
+	dispatchMessage(&message{hwnd: c.fps, message: wmKeyDown, wParam: 0x09}) // VK_TAB
+	if focus, _, _ := testGetFocus.Call(); focus != c.modeWorker {
+		t.Fatalf("Tab from FPS: focus %#x, want Worker mode %#x", focus, c.modeWorker)
+	}
+	dispatchMessage(&message{hwnd: c.modeWorker, message: wmKeyDown, wParam: 0x09}) // VK_TAB
+	if focus, _, _ := testGetFocus.Call(); focus != c.modeInProcess {
+		t.Fatalf("Tab from Worker mode: focus %#x, want InProcess mode %#x", focus, c.modeInProcess)
+	}
+	dispatchMessage(&message{hwnd: c.modeInProcess, message: wmKeyDown, wParam: 0x0d}) // VK_RETURN
+	assertGUIMode(t, a, runner.ModeInProcess, true, "同进程模式")
+	guiClick(c.modeWorker)
+	assertGUIMode(t, a, runner.ModeWorker, true, "Worker 未启动")
+	otherButton, idleStatus := c.modeInProcess, "Worker 未启动"
+	if mode == runner.ModeInProcess {
+		guiClick(c.modeInProcess)
+		otherButton, idleStatus = c.modeWorker, "同进程模式"
+	}
+	assertGUIMode(t, a, mode, true, idleStatus)
+
 	testSetFocus.Call(c.duration)
 	dispatchMessage(&message{hwnd: c.duration, message: wmKeyDown, wParam: 0x09}) // VK_TAB
 	if focus, _, _ := testGetFocus.Call(); focus != c.preset10 {
@@ -161,6 +194,8 @@ func TestNativeGUIMinimized(t *testing.T) {
 		t.Fatal("successful submission did not restore the compact run card")
 	}
 	assertGUIControls(t, a, false, "停止并保存")
+	guiClick(otherButton) // A disabled segment must not change the selection.
+	assertGUIMode(t, a, mode, false, runningGUIStatus(mode, a.snapshot.WorkerPID))
 	uUpdateWindow.Call(a.hwnd) // Finish pending control-change paint before minimizing.
 
 	// Use the OS action, not an injected WM_SIZE. Only the test restores it.
@@ -184,7 +219,10 @@ func TestNativeGUIMinimized(t *testing.T) {
 	var done runner.Snapshot
 	guiAwait(t, "both stages, CSV completion and delivery of the completion message", func() bool {
 		s := a.runner.Snapshot()
-		if s.WorkerPID != 0 {
+		if s.Mode != mode {
+			t.Fatalf("GUI selected mode %v, runner snapshot has mode %v", mode, s.Mode)
+		}
+		if mode == runner.ModeWorker && s.WorkerPID != 0 {
 			if workerPID != 0 && s.WorkerPID != workerPID {
 				t.Fatalf("worker PID changed during staircase: %d → %d", workerPID, s.WorkerPID)
 			}
@@ -199,6 +237,9 @@ func TestNativeGUIMinimized(t *testing.T) {
 		}
 		switch s.State {
 		case runner.Running:
+			if mode == runner.ModeInProcess && s.WorkerPID != os.Getpid() {
+				t.Fatalf("in-process workload PID = %d, want GUI PID %d", s.WorkerPID, os.Getpid())
+			}
 			if s.Stage < 1 || s.Stage > 2 || s.TargetCores != s.Stage || s.TotalStages != 2 || s.StageEndsAt.Sub(s.StageStartedAt) != time.Second {
 				t.Fatalf("unexpected live stage: %+v", s)
 			}
@@ -211,8 +252,8 @@ func TestNativeGUIMinimized(t *testing.T) {
 		}
 		return false
 	})
-	if !stages[1] || !stages[2] || workerPID <= 0 {
-		t.Fatalf("did not observe both live stages of a real worker: stages=%v pid=%d", stages, workerPID)
+	if !stages[1] || !stages[2] || (mode == runner.ModeWorker && workerPID <= 0) {
+		t.Fatalf("did not observe both live stages in mode %v: stages=%v worker PID=%d", mode, stages, workerPID)
 	}
 	if done.Err != nil || done.Stage != 2 || done.TotalStages != 2 || done.TargetCores != 2 || done.WorkerPID != 0 {
 		t.Fatalf("unexpected completion: %+v", done)
@@ -237,7 +278,33 @@ func TestNativeGUIMinimized(t *testing.T) {
 		t.Fatalf("restored UI did not catch up: got %+v; runner finished %+v", a.snapshot, done)
 	}
 	assertGUIControls(t, a, true, "开始烤机")
+	assertGUIMode(t, a, mode, true, idleStatus)
 	measureVisibleIdle(t, a)
+
+	// Repeat with a manual stop and enough time to see the running capsule.
+	setText(c.duration, "30")
+	setText(c.end, "1")
+	guiClick(c.primary)
+	guiAwait(t, "visibly running with recorded samples", func() bool {
+		if a.run == nil {
+			t.Fatalf("second run failed: %+v; status=%q", a.snapshot, a.status)
+		}
+		return a.snapshot.State == runner.Running && a.snapshot.Frames > 0
+	})
+	assertGUIMode(t, a, mode, false, runningGUIStatus(mode, a.snapshot.WorkerPID))
+	guiClick(c.primary)
+	guiAwait(t, "manual stop and enabled inputs", func() bool { return a.run == nil })
+	if a.snapshot.State != runner.Stopped || a.snapshot.CSVPath == "" {
+		t.Fatalf("Stop did not finalize the active run: %+v", a.snapshot)
+	}
+	assertGUIControls(t, a, true, "开始烤机")
+	assertGUIMode(t, a, mode, true, idleStatus)
+	guiClick(otherButton)
+	if mode == runner.ModeWorker {
+		assertGUIMode(t, a, runner.ModeInProcess, true, "同进程模式")
+	} else {
+		assertGUIMode(t, a, runner.ModeWorker, true, "Worker 未启动")
+	}
 }
 
 func assertDirectChild(t *testing.T, pid int) {
@@ -287,7 +354,7 @@ func closeGUITestApp(a *app) {
 	pumpMessages() // Consume the production WM_QUIT before releasing the UI thread.
 }
 
-func guiClick(hwnd uintptr) { uSendMessage.Call(hwnd, testButtonClick, 0, 0) }
+func guiClick(hwnd uintptr) { uSendMessage.Call(hwnd, bmClick, 0, 0) }
 
 func guiAwait(t *testing.T, what string, ready func() bool) {
 	t.Helper()
@@ -315,6 +382,56 @@ func assertGUIControls(t *testing.T, a *app, inputsEnabled bool, primary string)
 	enabled, _, _ := testWindowEnabled.Call(a.controls.primary)
 	if got := text(a.controls.primary); enabled == 0 || got != primary {
 		t.Fatalf("primary button enabled=%t caption=%q, want enabled and %q", enabled != 0, got, primary)
+	}
+}
+
+func runningGUIStatus(mode runner.ExecutionMode, workerPID int) string {
+	if mode == runner.ModeInProcess {
+		return "同进程运行中"
+	}
+	if workerPID > 0 {
+		return "Worker PID " + strconv.Itoa(workerPID)
+	}
+	return "Worker 未启动"
+}
+
+func assertGUIMode(t *testing.T, a *app, mode runner.ExecutionMode, enabled bool, status string) {
+	t.Helper()
+	if got := a.cfg.Mode; got != mode {
+		t.Fatalf("configured mode = %v, want %v", got, mode)
+	}
+	if got, _ := a.processStatus(); got != status {
+		t.Fatalf("process capsule = %q, want %q", got, status)
+	}
+	selected := blue
+	if !enabled {
+		selected = blueTint
+	}
+	for _, c := range [...]controlRef{{idModeWorker, a.controls.modeWorker}, {idModeInProcess, a.controls.modeInProcess}} {
+		var r rect
+		uGetClientRect.Call(c.hwnd, uintptr(unsafe.Pointer(&r)))
+		w, h := int(r.right), int(r.bottom)
+		sample := a.px(7) // Past the corner, before the centered text.
+		if w <= sample || h <= sample {
+			t.Fatalf("mode button %q has invalid dimensions %dx%d", text(c.hwnd), w, h)
+		}
+		d := newGUIDIB(t, w, h)
+		printGUIButton(a.hwnd, d.dc, c, r)
+		ok, _, err := testGUIGDIFlush.Call()
+		if ok == 0 {
+			d.close()
+			t.Fatalf("flush owner-drawn mode button %q: %v", text(c.hwnd), err)
+		}
+		i := 4 * (sample*w + sample)
+		got := color(d.pixels[i+2]) | color(d.pixels[i+1])<<8 | color(d.pixels[i])<<16
+		d.close()
+		want := track
+		if buttonMode, _ := modeButton(c.id); buttonMode == mode {
+			want = selected
+		}
+		if got != want {
+			t.Errorf("button %q selection fill = %#06x, want %#06x", text(c.hwnd), got, want)
+		}
 	}
 }
 

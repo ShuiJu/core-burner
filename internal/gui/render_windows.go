@@ -37,7 +37,8 @@ var (
 	lowLoad     = rgb(0x718bad)
 	midLoad     = rgb(0xd28516)
 	highLoad    = rgb(0x0b9672)
-	guiPIDLabel = "GUI PID " + strconv.Itoa(os.Getpid())
+	guiPID      = os.Getpid()
+	guiPIDLabel = "GUI PID " + strconv.Itoa(guiPID)
 )
 
 func (a *app) device(r rect) rect {
@@ -145,12 +146,26 @@ func (p uiPaint) header() {
 	p.capsule(box(x, 89, 88, 27), state, stateInk, stateTint, true)
 	p.capsule(box(x+98, 89, 111, 27), guiPIDLabel, secondary, surface, false)
 	p.text(box(x+209, 89, 24, 27), "→", p.fonts.control, muted, dtCenter)
-	worker, workerInk, workerTint := "Worker 未启动", secondary, surface
-	if p.snapshot.WorkerPID > 0 {
-		worker = "Worker PID " + strconv.Itoa(p.snapshot.WorkerPID)
-		workerInk, workerTint = teal, tealTint
+	label, active := p.processStatus()
+	foreground, background := secondary, surface
+	if active {
+		foreground, background = teal, tealTint
 	}
-	p.capsule(box(x+233, 89, 132, 27), worker, workerInk, workerTint, false)
+	p.capsule(box(x+233, 89, 132, 27), label, foreground, background, false)
+}
+
+func (a *app) processStatus() (label string, active bool) {
+	running := a.run != nil && pending(a.snapshot.State)
+	if a.visibleMode() == runner.ModeInProcess {
+		if running {
+			return "同进程运行中", true
+		}
+		return "同进程模式", false
+	}
+	if pid := a.snapshot.WorkerPID; running && pid > 0 && pid != guiPID {
+		return "Worker PID " + strconv.Itoa(pid), true
+	}
+	return "Worker 未启动", false
 }
 
 func (p uiPaint) parameters() {
@@ -159,6 +174,8 @@ func (p uiPaint) parameters() {
 	p.shape(r, 16, surface, border)
 	x := int(r.left) + panelInset
 	p.text(box(x, int(r.top)+12, 150, 26), "测试参数", p.fonts.section, ink, 0)
+	p.text(l.modeLabel, "烤机模式", p.fonts.small, secondary, dtRight)
+	p.shape(l.modeSwitch, 11, track, track)
 	for _, spec := range [...]struct {
 		id    int
 		label string
@@ -203,7 +220,7 @@ func phaseDetails(s runner.Snapshot, now time.Time) string {
 	}
 	switch s.State {
 	case runner.Starting:
-		return "正在准备采样与工作进程…"
+		return "正在准备采样与负载…"
 	case runner.Stopping:
 		return "正在结束测试…"
 	case runner.Stopped:
@@ -414,25 +431,44 @@ func (a *app) drawButton(dc uintptr, id int, r rect, state uint32, label string)
 	defer gRestoreDC.Call(dc, saved)
 	p := newPainter(dc)
 	fill, outline, foreground := surface, editBorder, ink
-	if id >= idPreset10 && id <= idPreset300 {
-		fill, outline, foreground = blueTint, blueTint, blue
-	}
-	if id == idPrimary {
-		accent, pressed := blue, bluePressed
-		if label == "停止并保存" {
-			accent, pressed = red, redPressed
+	background := surface
+	if mode, isMode := modeButton(id); isMode {
+		background = track
+		fill, outline, foreground = track, track, secondary
+		if mode == a.visibleMode() {
+			fill, outline, foreground = blue, blue, surface
+			if state&odsSelected != 0 {
+				fill, outline = bluePressed, bluePressed
+			}
+			if state&odsDisabled != 0 {
+				fill, outline, foreground = blueTint, editBorder, blue
+			}
+		} else if state&odsDisabled != 0 {
+			foreground = muted
+		} else if state&odsSelected != 0 {
+			fill, outline, foreground = blueTint, blueTint, blue
 		}
-		if state&odsSelected != 0 {
-			accent = pressed
+	} else {
+		switch {
+		case id == idPrimary:
+			accent, pressed := blue, bluePressed
+			if label == "停止并保存" {
+				accent, pressed = red, redPressed
+			}
+			if state&odsSelected != 0 {
+				accent = pressed
+			}
+			fill, outline, foreground = accent, accent, surface
+		case state&odsSelected != 0:
+			fill, outline, foreground = track, blue, blue
+		case id >= idPreset10 && id <= idPreset300:
+			fill, outline, foreground = blueTint, blueTint, blue
 		}
-		fill, outline, foreground = accent, accent, surface
-	} else if state&odsSelected != 0 {
-		fill, outline, foreground = track, blue, blue
+		if state&odsDisabled != 0 {
+			fill, outline, foreground = canvas, border, muted
+		}
 	}
-	if state&odsDisabled != 0 {
-		fill, outline, foreground = canvas, border, muted
-	}
-	p.fill(r, surface)
+	p.fill(r, background)
 	p.round(r, a.px(9), fill, outline)
 	if state&odsFocus != 0 && state&odsNoFocus == 0 {
 		d := int32(a.px(2))

@@ -39,6 +39,8 @@ const (
 	swpNoActivate      = 0x0010
 	minimumWidth       = 740
 	minimumHeight      = 640
+	defaultWidth       = 1030
+	defaultHeight      = 800
 )
 
 var (
@@ -200,6 +202,14 @@ func dispatchMessage(msg *message) {
 				if control.hwnd == msg.hwnd {
 					if msg.message == wmKeyDown && a.pageKey(msg.wParam) {
 						return
+					}
+					// Owner-drawn buttons do not participate in the dialog's
+					// default pushbutton handling. Enter selects the focused mode.
+					if msg.message == wmKeyDown && msg.wParam == 0x0d { // VK_RETURN
+						if _, ok := modeButton(control.id); ok {
+							uSendMessage.Call(control.hwnd, bmClick, 0, 0)
+							return
+						}
 					}
 					if handled, _, _ := uIsDialogMessage.Call(a.hwnd, uintptr(unsafe.Pointer(msg))); handled != 0 {
 						return

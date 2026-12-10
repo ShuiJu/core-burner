@@ -85,7 +85,7 @@ func (a *app) createWindow() error {
 	if dpi == 0 {
 		dpi = 96
 	}
-	initial := windowSize(1030, 800, uint32(dpi))
+	initial := windowSize(defaultWidth, defaultHeight, uint32(dpi))
 	var work rect
 	if ok, _, _ := uSystemParameters.Call(0x0030, 0, uintptr(unsafe.Pointer(&work)), 0); ok != 0 { // SPI_GETWORKAREA
 		initial.right = initial.left + min(initial.right-initial.left, work.right-work.left)

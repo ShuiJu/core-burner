@@ -1,4 +1,4 @@
-// Package burner manages CPU-bound stages in a dedicated worker process.
+// Package burner manages CPU-bound stages on dedicated OS threads.
 package burner
 
 import (
@@ -13,16 +13,36 @@ import (
 
 var ErrClosed = errors.New("burner closed")
 
+// Options controls the process-wide settings leased while an Engine is active.
+type Options struct {
+	// DisableGC suppresses GC, including collections triggered by GOMEMLIMIT.
+	DisableGC bool
+	// ExtraProcs, when positive, sets a GOMAXPROCS floor of maxThreads plus
+	// ExtraProcs. Concurrent engines share the highest requested floor.
+	// The last lease restores the previous numeric value, not automatic sizing.
+	ExtraProcs int
+}
+
 // Engine owns one stage at a time. It is safe to use concurrently and must
-// not be copied. Close it to join the last stage and restore idle GC settings.
+// not be copied. Close it to join the last stage and release its runtime settings.
 type Engine struct {
 	maxThreads int
+	opts       Options
 	canceled   atomic.Bool
 	mu         sync.Mutex
 	current    *workload
 }
 
-func New(maxThreads int) *Engine { return &Engine{maxThreads: maxThreads} }
+// New creates a worker engine that suppresses GC without changing GOMAXPROCS.
+func New(maxThreads int) *Engine {
+	return NewWithOptions(maxThreads, Options{DisableGC: true})
+}
+
+// NewWithOptions creates an engine without changing any runtime settings until
+// its first stage starts.
+func NewWithOptions(maxThreads int, opts Options) *Engine {
+	return &Engine{maxThreads: maxThreads, opts: opts}
+}
 
 // SetThreads replaces the workload even when threads equals the previous
 // target. It returns after every new burner goroutine has locked its thread.
@@ -40,7 +60,11 @@ func (e *Engine) SetThreads(threads int) (int, error) {
 	if e.current != nil {
 		e.current.stopAndWait()
 	} else {
-		pauseGC()
+		// GOMAXPROCS takes an int, but the runtime stores it as an int32.
+		if e.opts.ExtraProcs > 0 && e.opts.ExtraProcs > math.MaxInt32-e.maxThreads {
+			return 0, fmt.Errorf("GOMAXPROCS floor for %d threads and %d extra procs exceeds %d", e.maxThreads, e.opts.ExtraProcs, math.MaxInt32)
+		}
+		e.acquireRuntimeSettings()
 	}
 
 	stage := new(workload)
@@ -62,7 +86,7 @@ func (e *Engine) SetThreads(threads int) (int, error) {
 // so a pipe reader can stop the hot loops even while control is blocked.
 func (e *Engine) Cancel() { e.canceled.Store(true) }
 
-// Close cancels and joins the workload and releases the GC suppression.
+// Close cancels and joins the workload and releases its runtime settings.
 func (e *Engine) Close() {
 	e.Cancel()
 	e.mu.Lock()
@@ -74,7 +98,7 @@ func (e *Engine) clear() {
 	if e.current != nil {
 		e.current.stopAndWait()
 		e.current = nil
-		resumeGC()
+		e.releaseRuntimeSettings()
 	}
 }
 
@@ -123,32 +147,73 @@ func computeBatch(x uint64, y float64) (uint64, float64) {
 	return x, y
 }
 
-// The GC settings are process-wide. Keep them suppressed across stage
-// replacements and until the last active engine has joined its workload.
-var gcState struct {
+// Runtime settings are process-wide. Engines lease them independently of one
+// another and keep their leases across stage replacements.
+var runtimeState struct {
 	sync.Mutex
-	users      int
+	gcUsers    int
 	oldPercent int
 	oldLimit   int64
+	oldProcs   int
+	procFloors map[*Engine]int
 }
 
-func pauseGC() {
-	gcState.Lock()
-	defer gcState.Unlock()
-	if gcState.users == 0 {
-		// A configured GOMEMLIMIT would otherwise trigger GC even with GOGC off.
-		gcState.oldLimit = debug.SetMemoryLimit(math.MaxInt64)
-		gcState.oldPercent = debug.SetGCPercent(-1)
+func (e *Engine) acquireRuntimeSettings() {
+	if !e.opts.DisableGC && e.opts.ExtraProcs <= 0 {
+		return
 	}
-	gcState.users++
+	runtimeState.Lock()
+	defer runtimeState.Unlock()
+	if e.opts.DisableGC {
+		if runtimeState.gcUsers == 0 {
+			// A configured GOMEMLIMIT would otherwise trigger GC even with GOGC off.
+			runtimeState.oldLimit = debug.SetMemoryLimit(math.MaxInt64)
+			runtimeState.oldPercent = debug.SetGCPercent(-1)
+		}
+		runtimeState.gcUsers++
+	}
+	if e.opts.ExtraProcs > 0 {
+		first := len(runtimeState.procFloors) == 0
+		if first {
+			runtimeState.oldProcs = runtime.GOMAXPROCS(0)
+		}
+		if runtimeState.procFloors == nil {
+			runtimeState.procFloors = make(map[*Engine]int)
+		}
+		runtimeState.procFloors[e] = e.maxThreads + e.opts.ExtraProcs
+		applyProcFloors(first)
+	}
 }
 
-func resumeGC() {
-	gcState.Lock()
-	defer gcState.Unlock()
-	gcState.users--
-	if gcState.users == 0 {
-		debug.SetGCPercent(gcState.oldPercent)
-		debug.SetMemoryLimit(gcState.oldLimit)
+func (e *Engine) releaseRuntimeSettings() {
+	if !e.opts.DisableGC && e.opts.ExtraProcs <= 0 {
+		return
+	}
+	runtimeState.Lock()
+	defer runtimeState.Unlock()
+	if e.opts.ExtraProcs > 0 {
+		delete(runtimeState.procFloors, e)
+		applyProcFloors(false)
+	}
+	if e.opts.DisableGC {
+		runtimeState.gcUsers--
+		if runtimeState.gcUsers == 0 {
+			debug.SetGCPercent(runtimeState.oldPercent)
+			debug.SetMemoryLimit(runtimeState.oldLimit)
+		}
+	}
+}
+
+// applyProcFloors is called with runtimeState locked. Pin even an unchanged
+// value on first acquisition so runtime auto-sizing cannot drop below the
+// floor. Go does not expose whether the saved value was automatic or explicit;
+// restoring the exact value leaves automatic sizing disabled.
+func applyProcFloors(pin bool) {
+	target := runtimeState.oldProcs
+	for _, floor := range runtimeState.procFloors {
+		target = max(target, floor)
+	}
+	if pin || target != runtime.GOMAXPROCS(0) {
+		runtime.GOMAXPROCS(target)
 	}
 }

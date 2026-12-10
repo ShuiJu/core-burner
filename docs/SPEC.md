@@ -29,22 +29,26 @@
   - 默认每阶段 **5 分钟（300 秒）**。
   - GUI 支持自由修改每阶段烤机时长（支持按秒或分/秒设置，并提供快捷预设如 `10s`、`60s`、`300s`，方便快速验证与正式长测）。
 - **纯净负载设计（防干扰原则）**：
-  - 每个目标核心对应 **1 个独立的 OS 线程**（Go 中使用 `runtime.LockOSThread()` 绑定 goroutine 到 OS 线程，且设置 `runtime.GOMAXPROCS(N)` 防止 Go 调度器人为限流）。
+  - 每个目标核心对应 **1 个独立的 OS 线程**（Go 中使用 `runtime.LockOSThread()` 绑定 goroutine 到 OS 线程；`GOMAXPROCS` 按第 2.2 节的执行模式设置）。
   - **严禁在烤机程序内部设置任何 CPU 亲和性（Affinity）**：核心分配完全交由操作系统调度器及用户的调度软件决定。
-  - 负载循环采用零堆分配、零系统调用、零锁竞争的纯计算指令（整数/浮点混合运算），并关闭或抑制烤机期间的 Go GC（`debug.SetGCPercent(-1)`），避免 GC 后台线程污染空闲核心读数。
-  - 阶段切换时（如 `K → K+1`），在同一 Worker 子进程内干净结束上一阶段的 `K` 个线程并启动下一阶段的 `K+1` 个新线程（不带历史线程状态残留，同时保持子进程 PID 与父子关系不变）。
+  - 负载循环采用零堆分配、零系统调用、零锁竞争的纯计算指令（整数/浮点混合运算）。独立子进程在烤机期间抑制 GC（`debug.SetGCPercent(-1)`），同进程模式保留正常 GC。
+  - 阶段切换时（如 `K → K+1`），在当前执行进程内结束上一阶段的 `K` 个负载线程后，再启动下一阶段的 `K+1` 个新线程，不带历史线程状态残留，执行进程 PID 保持不变。
 
-### 2.2 双进程父子从属架构（GUI → Worker）
-- **独立双可执行文件**：
+### 2.2 执行模式：双进程从属架构 & 同进程内置模式
+为同时满足“观察父→子进程调度规则继承”与“直接验证 Windows 前台窗口进程异构调度（P/E 核提升）”两类测试场景，GUI 支持在空闲态一键切换两种执行模式：
+- **模式 A：独立子进程（默认，`CoreBurner.exe` → `CoreBurnerWorker.exe`）**
   - `CoreBurner.exe`：原生 Windows GUI 主控与 10Hz 采样记录进程（父进程）。
-  - `CoreBurnerWorker.exe`：独立烤机负载执行进程（子进程）。
-- **明确从属关系**：
-  - 点击 GUI 开始烤机时，由 `CoreBurner.exe` 直接拉起 `CoreBurnerWorker.exe` 作为其直接子进程。
+  - `CoreBurnerWorker.exe`：独立烤机负载执行进程（子进程），以 `CREATE_NO_WINDOW` 直接拉起。
+  - Worker 将 `GOMAXPROCS` 设为逻辑核心总数 `N`。
   - 双文件名分离的优势：
     1. 调度软件若针对父进程 `CoreBurner.exe` 下发规则，可直接验证子进程继承效果；
     2. 调度软件若仅针对 `CoreBurnerWorker.exe` 干预，不会误伤 GUI 与采样器；
     3. 任务管理器 / Process Explorer / Process Lasso 中进程树一目了然。
-- **控制协议与防孤儿机制**：
+- **模式 B：同进程（GUI 内置烤机线程）**
+  - 烤机线程直接在 `CoreBurner.exe` 进程内使用 `runtime.LockOSThread()` 启动，不拉起外部子进程，直接与 GUI 窗口共享前台/后台进程身份（用于对比验证 Windows 前台进程是否优先调度至 P 核、最小化后是否退回 E 核）。
+  - **防饿死与内存安全约束**：同进程模式下，运行期间将 `GOMAXPROCS` 保障为至少 `logicalCores + 2`（防止满核烤机时抢占 GUI 消息循环与 10Hz 采样 goroutine 的 Go `P` 槽位），且**不关闭全局 GC**（保留正常 GC，避免长时间烤机期间 GUI/日志小分配累积），同时仍严格禁止设置任何 CPU 亲和性、优先级或 `ProcessPowerThrottling`。
+  - 同进程烤机结束或停止后恢复原 `GOMAXPROCS`。两种模式使用相同的采样、CSV 表头及命名规则。
+- **控制协议与防孤儿机制（子进程模式）**：
   - 父子进程间通过标准输入/输出（JSON Lines over stdin/stdout pipe）双向通信：
     - 父 → 子：`{"cmd":"set_stage","stage":3,"threads":3}`、`{"cmd":"stop"}`。
     - 子 → 父：`{"event":"ready","pid":12345,"logical_cores":24}`、`{"event":"stage_active","stage":3,"threads":3,"active_threads":3}`、`{"event":"stopped"}`。
@@ -89,8 +93,9 @@
 - **核心布局模块**：
   1. **顶部硬件与进程状态栏**：
      - CPU 型号 + 核心数摘要（如 `Intel Core Ultra 9 290HX Plus · 24 核 (8P + 16E)`）。
-     - 进程树实时胶囊：`GUI PID 4820` → `Worker PID 9104 (运行中)` / `Worker 未启动`。
+     - 进程状态胶囊：`GUI PID 4820` → `Worker PID 9104` / `Worker 未启动`（独立子进程），或 `同进程运行中` / `同进程模式`（同进程）。
   2. **参数配置区**：
+     - 第一行提供 `烤机模式` 切换：`独立子进程`（默认）和 `同进程`，选中项高亮，运行期间与其他参数一并锁定。
      - 每阶段时长（秒，默认 `300`，附快捷按钮 `10s / 60s / 300s`）。
      - 核心范围：起始核心数（默认 `1`）→ 结束核心数（默认 `N`）。
      - 采样频率（默认 `10` FPS）。
@@ -106,7 +111,7 @@
     1. 必须在系统层面彻底不再作为前台窗口（`GetForegroundWindow() != hwnd`，且不持有激活焦点）；
     2. 烤机过程、阶段切换、采样记录及测试完成期间，严禁调用 `SetForegroundWindow`、`SetActiveWindow`、`ShowWindow(SW_RESTORE)` 或弹出抢占焦点的模态 `MessageBox`；
     3. 最小化期间暂停一切 GDI/UI 重绘（避免无意义前台渲染与唤醒），同时 10Hz 采样器与 CSV 落盘继续在后台准确运行；窗口恢复后再恢复界面绘制；
-    4. 拉起 `CoreBurnerWorker.exe` 必须使用 `CREATE_NO_WINDOW`（无控制台窗口、无焦点闪烁），且严禁在程序内部篡改进程优先级、CPU 亲和性或 `ProcessPowerThrottling` 策略，让操作系统与用户的调度软件按真实“前/后台程序”规则调度父子进程。
+    4. 子进程模式必须使用 `CREATE_NO_WINDOW` 启动 Worker（无控制台窗口、无焦点闪烁）。两种模式都不得篡改 CPU 亲和性、进程或线程优先级及 `ProcessPowerThrottling`，调度交由 Windows 和用户的调度软件。
 - **界面文案与审美红线**：
   - 严禁无意义的内部参数上下界说教（如“范围 1-65535”）与自吹式架构标语。
   - 严禁捏造装饰性假图表或占位波形。
@@ -165,9 +170,9 @@ core-burner/
 │   ├── protocol/                  # 父子进程 JSON Lines 通信协议定义与编解码
 │   ├── sysinfo/                   # CPU 型号、逻辑核心数、P/E 核心拓扑探测 (Win32)
 │   ├── sampler/                   # 10Hz NtQuerySystemInformation 每核占用率采样器
-│   ├── burner/                    # Worker 端锁线程零分配烤机引擎与阶段切换管理
+│   ├── burner/                    # 两种模式共用的锁线程零分配烤机引擎
 │   ├── recorder/                  # CSV 文件命名规范、增量落盘与原子重命名记录器
-│   ├── runner/                    # 父进程侧阶段调度器（拉起/控制 Worker + 驱动采样与落盘）
+│   ├── runner/                    # 两种模式的阶段调度、采样与 CSV 落盘
 │   └── gui/                       # 纯 Go 原生 Win32 界面与双缓冲核心负载渲染
 └── web/
     └── visualizer.html            # 离线零依赖单页 HTML 回放分析与 PNG/ZIP 导出工具
@@ -180,16 +185,17 @@ core-burner/
 1. **构建与依赖**：
    - `CGO_ENABLED=0 go build` 无错误，仅依赖标准库与 `golang.org/x/sys/windows`。
    - 产出 `dist/CoreBurner.exe`、`dist/CoreBurnerWorker.exe`、`dist/visualizer.html`。
-2. **父子进程与调度纯洁性**：
+2. **进程与调度纯洁性**：
    - 实测 `CoreBurnerWorker.exe` 的 `ParentProcessId` 严格等于 `CoreBurner.exe` 的 PID。
    - 异常强杀 `CoreBurner.exe` 后，`CoreBurnerWorker.exe` 在 500ms 内自动退出，绝无残留烤机僵尸进程。
    - Worker 烤机时零亲和性硬编码、零 GC 尖刺。
+   - 同进程模式不启动任何 Worker，保留 GC，满核运行时 GUI 和采样不被饿死，停止后恢复原 `GOMAXPROCS`。
 3. **采样精度与性能**：
-   - 10 FPS 采样器在 24 核下实际间隔误差 `< ±5ms`，单次采样无堆分配压力，GUI + 采样器整体 CPU 占用 `< 1.5%`。
+   - 10 FPS 采样器在 24 核下实际间隔误差 `< ±5ms`，单次采样无堆分配压力，GUI + 采样器整体 CPU 占用（不含烤机负载）`< 1.5%`。
    - CSV 写入支持中途停止保留有效数据并按实际阶段数命名。
 4. **视觉与交互验收**：
    - GUI 渲染所有关键状态（空闲、运行中、停止完成、自定义区间）并生成截图核验无截断/重叠/假图表。
-   - 自动化验证最小化行为：窗口最小化后 `IsIconic(hwnd) == true` 且 `GetForegroundWindow() != hwnd`，并在运行中跨阶段切换及测试完成时持续保持非前台状态、不抢焦点、不弹窗。
+   - 两种执行模式均自动化验证最小化行为：窗口最小化后 `IsIconic(hwnd) == true` 且 `GetForegroundWindow() != hwnd`，暂停 UI 重绘，并在跨阶段切换及测试完成时持续保持非前台状态、不抢焦点、不弹窗。
    - `visualizer.html` 经真实 24 核烤机 CSV 及 72,000 行大文件压力测试流畅无卡顿，导出的合成 PNG（折线图主体 + 右下角前三核心组饼图）清晰美观可直接分享。
 5. **代码质量与收尾标准**：
    - 全量单元测试 + 多协程并发压力测试通过；`go vet ./...` 零告警；结构体字段数 ≤ 25；无死代码与未释放 OS 句柄。

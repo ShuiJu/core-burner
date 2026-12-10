@@ -20,6 +20,8 @@ type layout struct {
 	width, height int
 	parameters    rect
 	run           rect
+	modeLabel     rect
+	modeSwitch    rect
 	grid          rect
 	gridHeight    int
 	columns       int
@@ -37,6 +39,16 @@ func makeLayout(width, height, cores int, hasError bool) layout {
 
 	x, right := panelMargin+panelInset, width-panelMargin-panelInset
 	const inputHeight = 32
+	// The switch shares the card's heading row, leaving the fields below
+	// unchanged at the minimum client width.
+	const modeWorkerW, modeInProcessW, modeHeight, modeInset, modeGap = 96, 70, 34, 3, 2
+	modeW := modeWorkerW + modeInProcessW + 2*modeInset + modeGap
+	l.modeSwitch = box(right-modeW, parameterY+8, modeW, modeHeight)
+	l.modeLabel = box(int(l.modeSwitch.left)-68, int(l.modeSwitch.top), 60, int(l.modeSwitch.bottom-l.modeSwitch.top))
+	modeX, modeY := int(l.modeSwitch.left)+modeInset, int(l.modeSwitch.top)+modeInset
+	l.controls[idModeWorker-idDuration] = box(modeX, modeY, modeWorkerW, modeHeight-2*modeInset)
+	l.controls[idModeInProcess-idDuration] = box(modeX+modeWorkerW+modeGap, modeY, modeInProcessW, modeHeight-2*modeInset)
+
 	row := parameterY + 68
 	l.controls[idDuration-idDuration] = box(x, row, 104, inputHeight)
 	for i, id := range [...]int{idPreset10, idPreset60, idPreset300} {

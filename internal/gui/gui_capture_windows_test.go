@@ -2,6 +2,7 @@ package gui
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -17,8 +18,8 @@ import (
 )
 
 const (
-	guiCaptureWidth  = 1030
-	guiCaptureHeight = 800
+	guiCaptureWidth  = defaultWidth
+	guiCaptureHeight = defaultHeight
 	guiPrintFlags    = 0x04 | 0x08 // PRF_CLIENT | PRF_ERASEBKGND
 )
 
@@ -115,6 +116,64 @@ func TestNativeGUICapture(t *testing.T) {
 		t.Errorf("visible GUI + sampling/CSV used %.3f%% CPU; want <1.5%%", activeCPU)
 	}
 	writeGUICapture(t, a, filepath.Join(artifacts, "04_finished.png"))
+
+	guiClick(c.modeInProcess)
+	assertGUIMode(t, a, runner.ModeInProcess, true, "同进程模式")
+	setText(c.duration, "4")
+	setText(c.end, "3")
+	guiClick(c.primary)
+	guiAwait(t, "three-core in-process workload with live native frames", func() bool {
+		s := a.snapshot
+		if a.run == nil {
+			t.Fatalf("in-process workload exited before capture: %+v; status=%q", s, a.status)
+		}
+		return s.State == runner.Running && s.Mode == runner.ModeInProcess && s.TargetCores == 3 && s.Frames >= 7 && len(a.values) == a.cpu.LogicalCores
+	})
+	assertGUIControls(t, a, false, "停止并保存")
+	assertGUIMode(t, a, runner.ModeInProcess, false, "同进程运行中")
+	writeGUICapture(t, a, filepath.Join(artifacts, "05_inprocess_running.png"))
+	guiClick(c.primary)
+	guiAwait(t, "in-process workload stopped after capture", func() bool { return a.run == nil })
+}
+
+func TestModeSwitchLayout(t *testing.T) {
+	for _, dpi := range []uint32{96, 120, 144, 192, 240} {
+		for _, size := range [...]point{{minimumWidth, minimumHeight}, {defaultWidth, defaultHeight}} {
+			t.Run(fmt.Sprintf("%dx%d_%dDPI", size.x, size.y, dpi), func(t *testing.T) {
+				runtime.LockOSThread()
+				defer runtime.UnlockOSThread()
+				a := app{dpi: dpi, layout: makeLayout(int(size.x), int(size.y), 24, false), fonts: newFonts(dpi)}
+				defer a.fonts.close()
+				d := newGUIDIB(t, 1, 1)
+				defer d.close()
+				p := newPainter(d.dc)
+				l := a.layout
+				worker, local := a.device(l.control(idModeWorker)), a.device(l.control(idModeInProcess))
+				parameters, group := a.device(l.parameters), a.device(l.modeSwitch)
+				label := a.device(l.modeLabel)
+				start := a.device(l.control(idDuration))
+				inside := func(outer, inner rect) bool {
+					return inner.left >= outer.left && inner.right <= outer.right && inner.top >= outer.top && inner.bottom <= outer.bottom
+				}
+				if !inside(parameters, group) || !inside(parameters, label) || !inside(group, worker) || !inside(group, local) ||
+					worker.right >= local.left || label.right >= group.left || group.bottom >= start.top || label.left <= start.right {
+					t.Fatalf("mode switch intrudes on another control or leaves the parameter card: label=%+v group=%+v", label, group)
+				}
+				for _, caption := range [...]struct {
+					text string
+					r    rect
+					font uintptr
+				}{
+					{"烤机模式", label, a.fonts.small}, {"独立子进程", worker, a.fonts.body}, {"同进程", local, a.fonts.body},
+				} {
+					units := appendWide(nil, caption.text)
+					if p.fitting(units, caption.r.right-caption.r.left, caption.font) != len(units) {
+						t.Errorf("%q is clipped by %+v", caption.text, caption.r)
+					}
+				}
+			})
+		}
+	}
 }
 
 func assertCenteredEdits(t *testing.T, a *app) {
@@ -269,10 +328,14 @@ func printGUIControl(t *testing.T, parent, dc uintptr, c controlRef) {
 		uSendMessage.Call(c.hwnd, wmPrintClient, dc, guiPrintFlags)
 		return
 	}
+	printGUIButton(parent, dc, c, box(0, 0, int(width), int(height)))
+}
+
+func printGUIButton(parent, dc uintptr, c controlRef, area rect) {
 	// Standard BUTTON printing does not consistently request owner-draw on
 	// memory DCs. Send the exact notification to the production parent using
 	// the real child HWND, dimensions, text, and enabled state.
-	d := drawItem{controlType: 4, id: uint32(c.id), action: 1, hwnd: c.hwnd, dc: dc, area: box(0, 0, int(width), int(height))}
+	d := drawItem{controlType: 4, id: uint32(c.id), action: 1, hwnd: c.hwnd, dc: dc, area: area}
 	if enabled, _, _ := testWindowEnabled.Call(c.hwnd); enabled == 0 {
 		d.state |= 0x04 // ODS_DISABLED
 	}

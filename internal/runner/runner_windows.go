@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"core-burner/internal/burner"
 	"core-burner/internal/protocol"
 	"core-burner/internal/recorder"
 	"core-burner/internal/sampler"
@@ -20,11 +21,20 @@ import (
 const handshakeTimeout = 5 * time.Second
 const stopTimeout = 2 * time.Second
 
+type ExecutionMode uint8
+
+const (
+	ModeWorker    ExecutionMode = iota // Start a direct child; this is the default.
+	ModeInProcess                      // Run load threads inside the calling process.
+)
+
 type Config struct {
-	StartCores, EndCores  int
-	StageDuration         time.Duration
-	SampleFPS             int
-	WorkerPath, OutputDir string
+	StartCores, EndCores int
+	StageDuration        time.Duration
+	SampleFPS            int
+	Mode                 ExecutionMode
+	WorkerPath           string // ignored in ModeInProcess
+	OutputDir            string
 	// OnFrame, if provided, runs off the sampling loop. A slow callback drops
 	// live updates, never CSV rows. It must return and owns the frame's slice.
 	OnFrame func(Frame)
@@ -35,6 +45,9 @@ func DefaultConfig(totalCores int) Config {
 }
 
 func (c Config) Validate(totalCores int) error {
+	if c.Mode != ModeWorker && c.Mode != ModeInProcess {
+		return fmt.Errorf("invalid execution mode %d", c.Mode)
+	}
 	if c.StartCores < 1 || c.EndCores < c.StartCores || c.EndCores > totalCores {
 		return fmt.Errorf("core range %d–%d is not within 1–%d", c.StartCores, c.EndCores, totalCores)
 	}
@@ -61,7 +74,8 @@ const (
 
 type Snapshot struct {
 	State                                           State
-	WorkerPID                                       int // zero when the worker is not running
+	Mode                                            ExecutionMode
+	WorkerPID                                       int // load process PID (current PID in ModeInProcess); zero when inactive
 	Stage, TotalStages, TargetCores                 int // last acknowledged stage and its target
 	Frames                                          uint64
 	StartedAt, StageStartedAt, StageEndsAt, EndedAt time.Time
@@ -132,7 +146,7 @@ func (r *Runner) Start(ctx context.Context, cfg Config) (*Run, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if cfg.OutputDir == "" || cfg.WorkerPath == "" {
+	if cfg.OutputDir == "" || (cfg.Mode == ModeWorker && cfg.WorkerPath == "") {
 		exe, err := os.Executable()
 		if err != nil {
 			return nil, err
@@ -141,7 +155,7 @@ func (r *Runner) Start(ctx context.Context, cfg Config) (*Run, error) {
 		if cfg.OutputDir == "" {
 			cfg.OutputDir = filepath.Join(dir, "records")
 		}
-		if cfg.WorkerPath == "" {
+		if cfg.Mode == ModeWorker && cfg.WorkerPath == "" {
 			cfg.WorkerPath = filepath.Join(dir, "CoreBurnerWorker.exe")
 		}
 	}
@@ -152,7 +166,7 @@ func (r *Runner) Start(ctx context.Context, cfg Config) (*Run, error) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	run := &Run{cancel: cancel, done: make(chan struct{})}
-	state := Snapshot{State: Starting, TotalStages: cfg.EndCores - cfg.StartCores + 1, StartedAt: time.Now()}
+	state := Snapshot{State: Starting, Mode: cfg.Mode, TotalStages: cfg.EndCores - cfg.StartCores + 1, StartedAt: time.Now()}
 	r.active, r.snapshot = run, state
 	go func() {
 		r.execute(ctx, cfg, &state)
@@ -225,18 +239,29 @@ func (r *Runner) execute(ctx context.Context, cfg Config, state *Snapshot) {
 	if ctx.Err() != nil {
 		return
 	}
-	p, err := launchWorker(cfg.WorkerPath)
-	if err != nil {
-		state.Err = fmt.Errorf("launch worker: %w", err)
-		return
+	s := session{cfg: cfg, state: state, publish: r.publish, reader: reader, file: file,
+		values: make([]float64, reader.CoreCount())}
+	if cfg.Mode == ModeInProcess {
+		// Leave scheduler capacity for the GUI and sampler at a full-core stage.
+		s.load = burner.NewWithOptions(r.cpu.LogicalCores, burner.Options{ExtraProcs: 2})
+		stopCancel := context.AfterFunc(ctx, s.load.Cancel)
+		defer stopCancel()
+		state.WorkerPID = os.Getpid()
+	} else {
+		p, err := launchWorker(cfg.WorkerPath)
+		if err != nil {
+			state.Err = fmt.Errorf("launch worker: %w", err)
+			return
+		}
+		defer p.closePipes()
+		s.worker = p
+		state.WorkerPID = p.cmd.Process.Pid
 	}
-	defer p.closePipes()
-	state.WorkerPID = p.cmd.Process.Pid
 	r.publish(*state)
 
-	var updates chan Frame
 	if cfg.OnFrame != nil {
-		updates = make(chan Frame, 1)
+		updates := make(chan Frame, 1)
+		s.updates = updates
 		defer close(updates)
 		go func() {
 			for frame := range updates {
@@ -244,12 +269,16 @@ func (r *Runner) execute(ctx context.Context, cfg Config, state *Snapshot) {
 			}
 		}()
 	}
-	s := session{worker: p, cfg: cfg, state: state, publish: r.publish, reader: reader,
-		file: file, values: make([]float64, reader.CoreCount()), updates: updates}
 	completed, state.Err = s.loop(ctx)
-	// Save the acquisition error even if the worker shuts down normally.
+	// Retain any acquisition error through shutdown.
 	state.State = Stopping
 	r.publish(*state)
+	if s.load != nil {
+		s.load.Close()
+		state.EndedAt = time.Now()
+		return
+	}
+	p := s.worker
 	if stopErr := s.shutdown(); stopErr != nil {
 		state.Err = errors.Join(state.Err, stopErr, p.abort())
 	}
@@ -262,6 +291,7 @@ func (r *Runner) execute(ctx context.Context, cfg Config, state *Snapshot) {
 
 type session struct {
 	worker  *workerProcess
+	load    *burner.Engine
 	cfg     Config
 	state   *Snapshot
 	publish func(Snapshot)
@@ -274,32 +304,33 @@ type session struct {
 }
 
 func (s *session) loop(ctx context.Context) (bool, error) {
-	for stage := 0; stage <= s.state.TotalStages; stage++ {
+	if s.worker != nil {
+		if ok, err := s.waitForWorker(ctx); !ok || err != nil {
+			return false, err
+		}
+	}
+	for stage := 1; stage <= s.state.TotalStages; stage++ {
 		if ctx.Err() != nil {
 			return false, nil
 		}
-		if stage != 0 {
-			s.pending = protocol.Command{Cmd: protocol.SetStage, Stage: stage, Threads: s.cfg.StartCores + stage - 1}
+		threads := s.cfg.StartCores + stage - 1
+		if s.load != nil {
+			if _, err := s.load.SetThreads(threads); err != nil {
+				if ctx.Err() != nil && errors.Is(err, burner.ErrClosed) {
+					return false, nil
+				}
+				return false, fmt.Errorf("start local stage %d: %w", stage, err)
+			}
+			s.activateStage(stage, threads)
+		} else {
+			s.pending = protocol.Command{Cmd: protocol.SetStage, Stage: stage, Threads: threads}
 			if err := s.worker.encoder.WriteCommand(s.pending); err != nil {
 				s.pending = protocol.Command{}
 				return false, fmt.Errorf("send stage %d: %w", stage, err)
 			}
-		}
-		timer := time.NewTimer(handshakeTimeout)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return false, nil
-		case <-timer.C:
-			return false, errors.New("worker handshake timed out")
-		case message, ok := <-s.worker.events:
-			timer.Stop()
-			if err := s.ack(message, ok); err != nil {
+			if ok, err := s.waitForWorker(ctx); !ok || err != nil {
 				return false, err
 			}
-		}
-		if stage == 0 {
-			continue
 		}
 		if err := s.reader.Reset(); err != nil {
 			return false, fmt.Errorf("reset sampler: %w", err)
@@ -309,6 +340,19 @@ func (s *session) loop(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+func (s *session) waitForWorker(ctx context.Context) (bool, error) {
+	timer := time.NewTimer(handshakeTimeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false, nil
+	case <-timer.C:
+		return false, errors.New("worker handshake timed out")
+	case message, ok := <-s.worker.events:
+		return true, s.ack(message, ok)
+	}
 }
 
 func (s *session) ack(message response, ok bool) error {
@@ -327,17 +371,21 @@ func (s *session) ack(message response, ok bool) error {
 		return nil
 	case e.Event == protocol.StageActive && s.pending.Cmd != "" && e.Stage == s.pending.Stage && e.Threads == s.pending.Threads:
 		s.pending = protocol.Command{}
-		s.state.Stage, s.state.TargetCores = e.Stage, e.Threads
-		s.state.StageStartedAt = time.Now()
-		s.state.StageEndsAt = s.state.StageStartedAt.Add(s.cfg.StageDuration)
-		if s.state.State != Stopping {
-			s.state.State = Running
-		}
-		s.publish(*s.state)
+		s.activateStage(e.Stage, e.Threads)
 		return nil
 	default:
 		return fmt.Errorf("unexpected worker event: %+v", e)
 	}
+}
+
+func (s *session) activateStage(stage, threads int) {
+	s.state.Stage, s.state.TargetCores = stage, threads
+	s.state.StageStartedAt = time.Now()
+	s.state.StageEndsAt = s.state.StageStartedAt.Add(s.cfg.StageDuration)
+	if s.state.State != Stopping {
+		s.state.State = Running
+	}
+	s.publish(*s.state)
 }
 
 func (s *session) recordStage(ctx context.Context) (bool, error) {
@@ -345,11 +393,15 @@ func (s *session) recordStage(ctx context.Context) (bool, error) {
 	next := start.Add(gridOffset(1, s.cfg.SampleFPS))
 	timer := time.NewTimer(time.Until(next))
 	defer timer.Stop()
+	var events <-chan response // nil disables worker monitoring in local mode
+	if s.worker != nil {
+		events = s.worker.events
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return false, nil
-		case message, ok := <-s.worker.events:
+		case message, ok := <-events:
 			return false, s.ack(message, ok) // no acknowledgements are expected during sampling
 		case <-timer.C:
 			if ctx.Err() != nil {

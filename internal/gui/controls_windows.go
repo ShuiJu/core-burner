@@ -27,6 +27,8 @@ const (
 	idPreset300
 	idBrowse
 	idOpenDir
+	idModeWorker
+	idModeInProcess
 	idPrimary
 	idReplay
 )
@@ -35,6 +37,7 @@ const (
 	esAutoHScroll = 0x0080
 	esNumber      = 0x2000
 	bsOwnerDraw   = 0x000b
+	bmClick       = 0x00f5
 	emSetMargins  = 0x00d3
 	emLimitText   = 0x00c5
 )
@@ -45,9 +48,10 @@ var (
 )
 
 type controls struct {
-	duration, start, end, fps, directory                            uintptr
+	duration, start, end, fps, directory                          uintptr
 	preset10, preset60, preset300, browse, openDir, primary, replay uintptr
-	editHeight                                                      int
+	modeWorker, modeInProcess                                      uintptr
+	editHeight                                                     int
 }
 
 type controlRef struct {
@@ -57,16 +61,40 @@ type controlRef struct {
 
 func (c controlRef) isEdit() bool { return c.id >= idDuration && c.id <= idDirectory }
 
-func (c controls) order() [12]controlRef {
+func (c controls) order() [14]controlRef {
 	return [...]controlRef{
 		{idDuration, c.duration}, {idPreset10, c.preset10}, {idPreset60, c.preset60}, {idPreset300, c.preset300},
 		{idStart, c.start}, {idEnd, c.end}, {idFPS, c.fps},
+		{idModeWorker, c.modeWorker}, {idModeInProcess, c.modeInProcess},
 		{idDirectory, c.directory}, {idBrowse, c.browse}, {idOpenDir, c.openDir}, {idPrimary, c.primary}, {idReplay, c.replay},
 	}
 }
 
-func (c controls) inputs() [9]uintptr {
-	return [...]uintptr{c.duration, c.start, c.end, c.fps, c.directory, c.preset10, c.preset60, c.preset300, c.browse}
+func (c controls) inputs() [11]uintptr {
+	return [...]uintptr{c.duration, c.start, c.end, c.fps, c.directory, c.preset10, c.preset60, c.preset300, c.browse, c.modeWorker, c.modeInProcess}
+}
+
+func modeButton(id int) (runner.ExecutionMode, bool) {
+	switch id {
+	case idModeWorker:
+		return runner.ModeWorker, true
+	case idModeInProcess:
+		return runner.ModeInProcess, true
+	default:
+		return runner.ModeWorker, false
+	}
+}
+
+func (a *app) visibleMode() runner.ExecutionMode {
+	if a.run != nil {
+		return a.snapshot.Mode
+	}
+	return a.cfg.Mode
+}
+
+func (c controls) redrawModeSwitch() {
+	uInvalidateRect.Call(c.modeWorker, 0, 0)
+	uInvalidateRect.Call(c.modeInProcess, 0, 0)
 }
 
 func (a *app) createControls() error {
@@ -80,7 +108,9 @@ func (a *app) createControls() error {
 		{idDuration, &c.duration, strconv.FormatInt(int64(a.cfg.StageDuration/time.Second), 10), true},
 		{idPreset10, &c.preset10, "10s", false}, {idPreset60, &c.preset60, "60s", false}, {idPreset300, &c.preset300, "300s", false},
 		{idStart, &c.start, strconv.Itoa(a.cfg.StartCores), true}, {idEnd, &c.end, strconv.Itoa(a.cfg.EndCores), true},
-		{idFPS, &c.fps, strconv.Itoa(a.cfg.SampleFPS), true}, {idDirectory, &c.directory, a.cfg.OutputDir, true},
+		{idFPS, &c.fps, strconv.Itoa(a.cfg.SampleFPS), true},
+		{idModeWorker, &c.modeWorker, "独立子进程", false}, {idModeInProcess, &c.modeInProcess, "同进程", false},
+		{idDirectory, &c.directory, a.cfg.OutputDir, true},
 		{idBrowse, &c.browse, "浏览", false}, {idOpenDir, &c.openDir, "打开目录", false},
 		{idPrimary, &c.primary, "开始烤机", false}, {idReplay, &c.replay, "打开回放网页", false},
 	} {
@@ -162,6 +192,7 @@ func (a *app) refreshControls() {
 	for _, hwnd := range a.controls.inputs() {
 		enable(hwnd, !active)
 	}
+	a.controls.redrawModeSwitch()
 	label := "开始烤机"
 	canStart := a.runner != nil
 	if active {
@@ -202,6 +233,12 @@ func (a *app) command(id int) {
 		} else {
 			a.run.Stop()
 			a.refreshControls()
+		}
+	case idModeWorker, idModeInProcess:
+		if mode, _ := modeButton(id); a.run == nil && mode != a.cfg.Mode {
+			a.cfg.Mode = mode
+			a.status = ""
+			a.controls.redrawModeSwitch()
 		}
 	case idPreset10, idPreset60, idPreset300:
 		if a.run == nil {

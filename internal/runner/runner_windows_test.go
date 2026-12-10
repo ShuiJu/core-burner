@@ -52,6 +52,7 @@ func TestValidationAndSamplingGrid(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mutate := range []func(*Config){
+		func(c *Config) { c.Mode = ExecutionMode(255) },
 		func(c *Config) { c.StartCores = 0 }, func(c *Config) { c.StartCores = 8; c.EndCores = 7 },
 		func(c *Config) { c.EndCores = 25 }, func(c *Config) { c.StageDuration = time.Second - 1 },
 		func(c *Config) { c.SampleFPS = 0 }, func(c *Config) { c.SampleFPS = 21 },
