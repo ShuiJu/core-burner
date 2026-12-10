@@ -252,6 +252,13 @@ func runError(err error) string {
 	}
 }
 
+func (a *app) runMessage() string {
+	if a.status != "" {
+		return a.status
+	}
+	return runError(a.snapshot.Err)
+}
+
 func (p uiPaint) execution() {
 	l, s := p.layout, p.snapshot
 	r := l.run
@@ -298,11 +305,7 @@ func (p uiPaint) execution() {
 	p.text(box(x, y+115, 59, 31), fileLabel, p.fonts.small, secondary, 0)
 	p.longLabel(box(x+66, y+115, right-x-66, 31), name, p.fonts.small, p.fonts.compact, ink)
 
-	message := p.status
-	if message == "" {
-		message = runError(s.Err)
-	}
-	if message != "" {
+	if message := p.runMessage(); message != "" {
 		p.shape(box(x, y+148, 4, 21), 4, red, red)
 		p.longLabel(box(x+11, y+145, right-x-11, 27), message, p.fonts.small, p.fonts.compact, red)
 	}
@@ -320,7 +323,7 @@ func (p uiPaint) meter(r rect, ratio float64, accent color) {
 func (p uiPaint) liveGrid() {
 	l := p.layout
 	r := l.grid
-	const headY = gridY - 38
+	headY := int(r.top) - 38
 	p.text(box(int(r.left), headY, 170, 28), "实时核心占用", p.fonts.section, ink, 0)
 	for i, item := range [...]struct {
 		label string

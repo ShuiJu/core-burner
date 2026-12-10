@@ -169,7 +169,7 @@ func (a *app) wake() {
 func (a *app) resize() {
 	var r rect
 	uGetClientRect.Call(a.hwnd, uintptr(unsafe.Pointer(&r)))
-	a.layout = makeLayout(int(r.right)*96/int(a.dpi), int(r.bottom)*96/int(a.dpi), a.cpu.LogicalCores)
+	a.layout = makeLayout(int(r.right)*96/int(a.dpi), int(r.bottom)*96/int(a.dpi), a.cpu.LogicalCores, a.runMessage() != "")
 	a.clampScroll()
 	for _, c := range a.controls.order() {
 		if c.hwnd == 0 {
@@ -177,6 +177,11 @@ func (a *app) resize() {
 		}
 		b := a.layout.control(c.id)
 		x, y, right, bottom := a.px(int(b.left)), a.px(int(b.top)), a.px(int(b.right)), a.px(int(b.bottom))
+		if c.isEdit() {
+			height := min(bottom-y, a.controls.editHeight)
+			y += (bottom - y - height) / 2
+			bottom = y + height
+		}
 		uSetWindowPos.Call(c.hwnd, 0, uintptr(x), uintptr(y), uintptr(right-x), uintptr(bottom-y), swpNoActivate|swpNoZOrder)
 	}
 }
@@ -211,6 +216,9 @@ func (a *app) pageKey(key uintptr) bool {
 
 func (a *app) invalidate() {
 	if a.hwnd != 0 && !a.iconic() {
+		if a.layout.fitRunCard(a.runMessage() != "") {
+			a.clampScroll()
+		}
 		uInvalidateRect.Call(a.hwnd, 0, 0)
 	}
 }
@@ -373,12 +381,14 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		a.sleep()
+		uPostQuit.Call(0)
+		return 0
+	case wmNCDestroy:
+		// Native children keep the WM_SETFONT handle until they are destroyed.
 		a.buffer.close()
 		a.fonts.close()
 		delete(windowsByHandle, hwnd)
 		a.hwnd = 0
-		uPostQuit.Call(0)
-		return 0
 	}
 	r, _, _ := uDefWindowProc.Call(hwnd, uintptr(msg), wParam, lParam)
 	return r

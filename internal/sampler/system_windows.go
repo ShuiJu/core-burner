@@ -12,6 +12,12 @@ import (
 
 const systemProcessorPerformanceInformation = 8
 
+var (
+	ntdll         = windows.NewLazySystemDLL("ntdll.dll")
+	querySystem   = ntdll.NewProc("NtQuerySystemInformation")
+	querySystemEx = ntdll.NewProc("NtQuerySystemInformationEx")
+)
+
 // SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION has a 48-byte stride. The first
 // three LARGE_INTEGERs are followed by two more LARGE_INTEGERs (DPC and
 // interrupt times), a ULONG interrupt count, and four bytes of tail padding.
@@ -57,11 +63,11 @@ func resolveProcessorQuery(grouped bool) (processorQuery, error) {
 	// of the calling thread, including under Windows 11's multi-group scheduling.
 	// https://www.geoffchappell.com/studies/windows/km/ntoskrnl/api/ex/sysinfo/queryex.htm#SystemProcessorPerformanceInformation
 	// https://github.com/winsiderss/systeminformer/blob/master/SystemInformer/procprv.c (PhpUpdateCpuInformation)
-	name := "NtQuerySystemInformation"
+	proc := querySystem
 	if grouped {
-		name = "NtQuerySystemInformationEx"
+		proc = querySystemEx
 	}
-	proc := windows.NewLazySystemDLL("ntdll.dll").NewProc(name)
+	name := proc.Name
 	if err := proc.Find(); err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", name, err)
 	}

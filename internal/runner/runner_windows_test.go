@@ -36,6 +36,7 @@ func TestIntegration(t *testing.T) {
 	}{
 		{"CompletedStaircaseNative", testCompletedStaircaseNative},
 		{"ConcurrentStopAndBlockedCallback", testConcurrentStopAndBlockedCallback},
+		{"StopAfterPartialStaircase", testStopAfterPartialStaircase},
 		{"UnexpectedWorkerExitKeepsCSV", testUnexpectedWorkerExitKeepsCSV},
 		{"StartupFailureAndCancelBeforeFirstFrame", testStartupFailureAndCancelBeforeFirstFrame},
 		{"WorkerExitsOnStdinEOF", testWorkerExitsOnStdinEOF},
@@ -192,6 +193,26 @@ func testConcurrentStopAndBlockedCallback(t *testing.T, worker string) {
 	checkCSV(t, r, cfg, s)
 }
 
+func testStopAfterPartialStaircase(t *testing.T, worker string) {
+	r, cfg := setupRun(t, worker, 4)
+	if cfg.EndCores < 4 {
+		t.Skip("requires at least four logical cores")
+	}
+	cfg.StartCores = 2
+	run := start(t, r, cfg)
+	stage := await(t, r, func(s Snapshot) bool { return s.Stage == 2 })
+	await(t, r, func(s Snapshot) bool { return s.Stage == 2 && s.Frames >= stage.Frames+2 })
+	stopAt := time.Now()
+	run.Stop()
+	end := run.Wait()
+	if end.State != Stopped || end.Err != nil || end.TargetCores != 3 || end.EndedAt.Before(stopAt) || end.EndedAt.After(time.Now()) {
+		t.Fatalf("invalid partial stop: %+v", end)
+	}
+	if stats := checkCSV(t, r, cfg, end); stats.frames[1] == 0 || stats.frames[2] < 2 {
+		t.Fatalf("missing pre-stop frames: %v", stats.frames)
+	}
+}
+
 func testUnexpectedWorkerExitKeepsCSV(t *testing.T, worker string) {
 	r, cfg := setupRun(t, worker, 1)
 	cfg.StageDuration = 5 * time.Second
@@ -239,6 +260,9 @@ func testWorkerExitsOnStdinEOF(t *testing.T, worker string) {
 	<-p.exited
 	if p.waitErr != nil {
 		t.Fatal(p.waitErr)
+	}
+	if elapsed := p.endedAt.Sub(started); elapsed >= 20*time.Millisecond {
+		t.Errorf("closing stdin to worker exit took %s; want <20ms", elapsed)
 	}
 	t.Logf("live worker exited after stdin EOF in %s", p.endedAt.Sub(started))
 }
@@ -288,10 +312,16 @@ func testWorkerExitsWhenParentKilled(t *testing.T, path string) {
 	if parent, err := parentPID(pid); err != nil || parent != cmd.Process.Pid {
 		t.Fatalf("parent PID = %d, %v; want %d", parent, err, cmd.Process.Pid)
 	}
+	startKill := time.Now()
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	waitProcess(t, child, 500)
+	elapsed := time.Since(startKill)
+	t.Logf("parent kill to live worker exit %s", elapsed)
+	if elapsed >= 500*time.Millisecond {
+		t.Errorf("parent kill to live worker exit took %s; want <500ms", elapsed)
+	}
 }
 
 func launchActive(t *testing.T, path string) *workerProcess {
@@ -407,6 +437,10 @@ func checkCSV(t *testing.T, r *Runner, cfg Config, end Snapshot) csvStats {
 		stamp, err := time.Parse("2006-01-02T15:04:05.000-07:00", row[0])
 		if err != nil || stamp.Before(last) || !secFormat.MatchString(row[1]) {
 			t.Fatalf("invalid time in %v: %v", row[:2], err)
+		}
+		seconds, err := strconv.ParseFloat(row[1], 64)
+		if err != nil || max(seconds-stamp.Sub(end.StartedAt).Seconds(), stamp.Sub(end.StartedAt).Seconds()-seconds) > 0.0061 {
+			t.Fatalf("elapsed value %q inconsistent with timestamp %s and start %s", row[1], stamp, end.StartedAt)
 		}
 		stage, stageErr := strconv.Atoi(row[2])
 		target, targetErr := strconv.Atoi(row[3])

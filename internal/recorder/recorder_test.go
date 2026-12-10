@@ -86,7 +86,7 @@ func TestFinishWithoutFrames(t *testing.T) {
 	}
 }
 
-func TestInvalidRowsAndPeriodicFlush(t *testing.T) {
+func TestInvalidRowsAndFlushWithoutMoreFrames(t *testing.T) {
 	r := newRecorder(t, t.TempDir(), 2, 1)
 	ts := time.Now()
 	for _, row := range [][]float64{{10}, {10, 20, 30}, {10, math.NaN()}, {10, math.Inf(1)}, {10, -1}, {10, 101}} {
@@ -102,16 +102,24 @@ func TestInvalidRowsAndPeriodicFlush(t *testing.T) {
 			t.Fatalf("accepted invalid metadata %+v", metadata)
 		}
 	}
-	// Move the last flush back instead of sleeping. Read the actual temp file
-	// while the recorder is still open to ensure the bytes left the buffer.
-	r.lastFlush = time.Now().Add(-time.Second)
 	if err := r.Write(ts, 0, 1, 1, []float64{12.34, 56.78}); err != nil {
 		t.Fatal(err)
 	}
 	const prefix = "timestamp,elapsed_sec,stage,target_cores,core_0,core_1\r\n"
 	want := prefix + ts.Local().Format(timestampLayout) + ",0.00,1,1,12.3,56.8\r\n"
-	if got := readFile(t, r.file.Name()); got != want {
-		t.Fatalf("temporary CSV = %q, want %q", got, want)
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-deadline.C:
+			t.Fatalf("temporary CSV did not flush without another frame: got %q, want %q", readFile(t, r.file.Name()), want)
+		case <-poll.C:
+			if readFile(t, r.file.Name()) == want {
+				return
+			}
+		}
 	}
 }
 
@@ -144,7 +152,6 @@ func TestFinishCollisionKeepsBothRecordings(t *testing.T) {
 
 func TestFinishFlushErrorKeepsTemp(t *testing.T) {
 	r := newRecorder(t, t.TempDir(), 1, 1)
-	r.lastFlush = time.Now()
 	if err := r.Write(time.Now(), 0, 1, 1, []float64{42}); err != nil {
 		t.Fatal(err)
 	}

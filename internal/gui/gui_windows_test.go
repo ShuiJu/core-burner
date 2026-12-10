@@ -43,8 +43,52 @@ var (
 	testSetWndProc     = testGUIUser32.NewProc("SetWindowLongPtrW")
 	testCallWndProc    = testGUIUser32.NewProc("CallWindowProcW")
 	testGetUpdateRect  = testGUIUser32.NewProc("GetUpdateRect")
+	testSetFocus       = testGUIUser32.NewProc("SetFocus")
+	testGUIResources   = testGUIUser32.NewProc("GetGuiResources")
 	testCurrentThread  = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCurrentThreadId")
 )
+
+func TestNativeGUIRepeatedTeardown(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cycle := func() {
+		a := newGUITestApp(t)
+		createGUITestWindow(t, a)
+		a.show()
+		pumpMessages()
+		if a.buffer.dc == 0 {
+			t.Fatal("visible window did not allocate its GDI back buffer")
+		}
+		hwnd := a.hwnd
+		closeGUITestApp(a)
+		if a.hwnd != 0 || windowsByHandle[hwnd] != nil || a.buffer.dc != 0 || a.timer {
+			t.Fatalf("teardown left window state: hwnd=%#x, DC=%#x, timer=%t", a.hwnd, a.buffer.dc, a.timer)
+		}
+	}
+	counts := func() [2]uintptr {
+		var result [2]uintptr
+		for i := range result { // GR_GDIOBJECTS, GR_USEROBJECTS
+			n, _, err := testGUIResources.Call(uintptr(windows.CurrentProcess()), uintptr(i))
+			if n == 0 && err != windows.ERROR_SUCCESS {
+				t.Fatalf("GetGuiResources(%d): %v", i, err)
+			}
+			result[i] = n
+		}
+		return result
+	}
+	// Let native controls initialize shared resources before taking a baseline.
+	for range 4 {
+		cycle()
+	}
+	before := counts()
+	for range 5 {
+		cycle()
+	}
+	if after := counts(); after[0] > before[0] || after[1] > before[1] {
+		t.Fatalf("GDI/USER handles grew after repeated open/close: %v → %v", before, after)
+	}
+	t.Logf("steady-state GDI/USER handle counts: %v → %v", before, counts())
+}
 
 func TestNativeGUIMinimized(t *testing.T) {
 	runtime.LockOSThread()
@@ -65,6 +109,16 @@ func TestNativeGUIMinimized(t *testing.T) {
 	defer watch.close()
 
 	c := a.controls
+	testSetFocus.Call(c.duration)
+	dispatchMessage(&message{hwnd: c.duration, message: wmKeyDown, wParam: 0x09}) // VK_TAB
+	if focus, _, _ := testGetFocus.Call(); focus != c.preset10 {
+		t.Fatalf("Tab from duration: focus %#x, want first preset %#x", focus, c.preset10)
+	}
+	dispatchMessage(&message{hwnd: c.directory, message: wmKeyDown, wParam: 0x0d}) // VK_RETURN
+	pumpMessages()
+	if got := text(c.directory); got != a.cfg.OutputDir {
+		t.Fatalf("Enter altered the single-line directory: %q", got)
+	}
 	for _, preset := range []struct {
 		button uintptr
 		want   string
@@ -92,6 +146,9 @@ func TestNativeGUIMinimized(t *testing.T) {
 		if a.run != nil || a.status == "" {
 			t.Fatalf("%s: expected inline validation without starting a worker; status=%q", bad.name, a.status)
 		}
+		if a.layout.run.bottom-a.layout.run.top != runErrorH || int(a.layout.grid.top-a.layout.run.bottom) != gridTopGap {
+			t.Fatal("inline validation did not reserve space above the live grid")
+		}
 		setText(bad.control, bad.good)
 	}
 	setText(c.end, "2")
@@ -99,6 +156,9 @@ func TestNativeGUIMinimized(t *testing.T) {
 	watch.assertNoViolation(t)
 	if a.run == nil || a.stageDuration != time.Second || a.status != "" {
 		t.Fatalf("Start did not accept the edited controls: snapshot=%+v status=%q", a.snapshot, a.status)
+	}
+	if a.layout.run.bottom-a.layout.run.top != runH {
+		t.Fatal("successful submission did not restore the compact run card")
 	}
 	assertGUIControls(t, a, false, "停止并保存")
 	uUpdateWindow.Call(a.hwnd) // Finish pending control-change paint before minimizing.

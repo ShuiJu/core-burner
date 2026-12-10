@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"testing"
+	"time"
 	"unsafe"
 
 	"core-burner/internal/runner"
@@ -58,6 +59,7 @@ func TestNativeGUICapture(t *testing.T) {
 	defer closeGUITestApp(a)
 	a.show()
 	forceGUICaptureSize(t, a)
+	assertCenteredEdits(t, a)
 	initialTick := a.now
 	guiAwait(t, "native idle utilization", func() bool {
 		return !a.iconic() && a.snapshot.State == runner.Idle && a.now.After(initialTick) && len(a.values) == a.cpu.LogicalCores
@@ -76,6 +78,7 @@ func TestNativeGUICapture(t *testing.T) {
 	setText(c.start, "3")
 	setText(c.end, strconv.Itoa(min(4, a.cpu.LogicalCores)))
 	setText(c.fps, "10")
+	cpuStart, wallStart := guiCPUTime(t), time.Now()
 	guiClick(c.primary)
 	if a.run == nil {
 		t.Fatalf("start screenshot workload via native controls: %s", a.status)
@@ -92,7 +95,9 @@ func TestNativeGUICapture(t *testing.T) {
 		return s.Frames >= 7 && f != nil && f.TargetCores == 3 && len(a.values) == a.cpu.LogicalCores
 	})
 	assertGUIControls(t, a, false, "停止并保存")
+	beforeCaptureCPU, beforeCaptureWall := guiCPUTime(t), time.Now()
 	writeGUICapture(t, a, filepath.Join(artifacts, "02_running_3c.png"))
+	captureCPU, captureWall := guiCPUTime(t)-beforeCaptureCPU, time.Since(beforeCaptureWall)
 
 	guiAwait(t, "completed staircase and resumed idle sampling", func() bool {
 		if a.snapshot.State == runner.Failed || a.snapshot.State == runner.Stopped {
@@ -104,7 +109,31 @@ func TestNativeGUICapture(t *testing.T) {
 		t.Fatalf("no published CSV for completed screenshot: %v", err)
 	}
 	assertGUIControls(t, a, true, "开始烤机")
+	activeCPU := 100 * float64(guiCPUTime(t)-cpuStart-captureCPU) / float64(time.Since(wallStart)-captureWall) / float64(a.cpu.LogicalCores)
+	t.Logf("visible UI + active recording: %.3f%% of %d logical processors", activeCPU, a.cpu.LogicalCores)
+	if a.cpu.LogicalCores == 24 && activeCPU >= 1.5 {
+		t.Errorf("visible GUI + sampling/CSV used %.3f%% CPU; want <1.5%%", activeCPU)
+	}
 	writeGUICapture(t, a, filepath.Join(artifacts, "04_finished.png"))
+}
+
+func assertCenteredEdits(t *testing.T, a *app) {
+	t.Helper()
+	for _, c := range a.controls.order() {
+		if !c.isEdit() {
+			continue
+		}
+		var r rect
+		if ok, _, err := uGetWindowRect.Call(c.hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+			t.Fatalf("read bounds of native EDIT %d: %v", c.id, err)
+		}
+		testGUIMapWindow.Call(0, a.hwnd, uintptr(unsafe.Pointer(&r)), 2)
+		field := a.device(a.layout.control(c.id))
+		top, bottom := r.top-field.top, field.bottom-r.bottom
+		if top < 1 || bottom < 1 || top-bottom > 1 || bottom-top > 1 || r.bottom-r.top != int32(a.controls.editHeight) {
+			t.Errorf("EDIT %d is not centered: height %d, margins %d/%d", c.id, r.bottom-r.top, top, bottom)
+		}
+	}
 }
 
 func forceGUICaptureSize(t *testing.T, a *app) {
@@ -147,6 +176,9 @@ func newGUIDIB(t *testing.T, width, height int) *guiDIB {
 	var bits unsafe.Pointer
 	bmp, _, err := testGUICreateDIB.Call(dc, uintptr(unsafe.Pointer(&info)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
 	if bmp == 0 || bits == nil {
+		if bmp != 0 {
+			testGUIDeleteObject.Call(bmp)
+		}
 		testGUIDeleteDC.Call(dc)
 		t.Fatalf("create capture DIB: %v", err)
 	}
@@ -233,7 +265,7 @@ func printGUIControl(t *testing.T, parent, dc uintptr, c controlRef) {
 	defer testGUIRestoreDC.Call(dc, saved)
 	testGUIViewport.Call(dc, uintptr(r.left), uintptr(r.top), 0)
 	testGUIClipRect.Call(dc, 0, 0, uintptr(width), uintptr(height))
-	if c.id >= idDuration && c.id <= idDirectory {
+	if c.isEdit() {
 		uSendMessage.Call(c.hwnd, wmPrintClient, dc, guiPrintFlags)
 		return
 	}

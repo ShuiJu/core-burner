@@ -21,6 +21,7 @@ const (
 	wmTimer            = 0x0113
 	wmCtlColorEdit     = 0x0133
 	wmCtlColorStatic   = 0x0138
+	wmNCDestroy        = 0x0082
 	wmKeyDown          = 0x0100
 	wmMouseWheel       = 0x020a
 	wmDPIChanged       = 0x02e0
@@ -56,6 +57,8 @@ var (
 	uIsDialogMessage  = user32.NewProc("IsDialogMessageW")
 	uSendMessage      = user32.NewProc("SendMessageW")
 	uGetClientRect    = user32.NewProc("GetClientRect")
+	uGetDC            = user32.NewProc("GetDC")
+	uReleaseDC        = user32.NewProc("ReleaseDC")
 	uSetWindowPos     = user32.NewProc("SetWindowPos")
 	uIsIconic         = user32.NewProc("IsIconic")
 	uBeginPaint       = user32.NewProc("BeginPaint")

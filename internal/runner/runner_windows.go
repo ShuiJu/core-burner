@@ -189,7 +189,6 @@ func (r *Runner) execute(ctx context.Context, cfg Config, state *Snapshot) {
 		}
 	}()
 	if ctx.Err() != nil {
-		state.State = Stopping
 		return
 	}
 	reader, err := r.openSource()
@@ -202,7 +201,6 @@ func (r *Runner) execute(ctx context.Context, cfg Config, state *Snapshot) {
 		return
 	}
 	if ctx.Err() != nil {
-		state.State = Stopping
 		return
 	}
 	if err := os.MkdirAll(cfg.OutputDir, 0o755); err != nil {
@@ -225,7 +223,6 @@ func (r *Runner) execute(ctx context.Context, cfg Config, state *Snapshot) {
 		}
 	}()
 	if ctx.Err() != nil {
-		state.State = Stopping
 		return
 	}
 	p, err := launchWorker(cfg.WorkerPath)

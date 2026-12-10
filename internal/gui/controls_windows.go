@@ -40,20 +40,22 @@ const (
 )
 
 var (
-	uPostMessage           = user32.NewProc("PostMessageW")
-	gGetStockObjectForEdit = windows.NewLazySystemDLL("gdi32.dll").NewProc("GetStockObject")
-	gSetBkColorForEdit     = windows.NewLazySystemDLL("gdi32.dll").NewProc("SetBkColor")
+	uPostMessage = user32.NewProc("PostMessageW")
+	gSetBkColor  = gdi32.NewProc("SetBkColor")
 )
 
 type controls struct {
 	duration, start, end, fps, directory                            uintptr
 	preset10, preset60, preset300, browse, openDir, primary, replay uintptr
+	editHeight                                                      int
 }
 
 type controlRef struct {
 	id   int
 	hwnd uintptr
 }
+
+func (c controlRef) isEdit() bool { return c.id >= idDuration && c.id <= idDirectory }
 
 func (c controls) order() [12]controlRef {
 	return [...]controlRef{
@@ -110,10 +112,11 @@ func (a *app) createControls() error {
 }
 
 func (a *app) applyFonts() {
+	a.controls.editHeight = a.editLineHeight()
 	margin := uintptr(a.px(8))
 	for _, c := range a.controls.order() {
 		uSendMessage.Call(c.hwnd, wmSetFont, a.fonts.control, 0)
-		if c.id >= idDuration && c.id <= idDirectory {
+		if c.isEdit() {
 			uSendMessage.Call(c.hwnd, emSetMargins, 3, margin|margin<<16)
 		}
 	}
@@ -184,9 +187,8 @@ func (a *app) editBrush(hwnd, dc uintptr) uintptr {
 	if hwnd == 0 || (hwnd != c.duration && hwnd != c.start && hwnd != c.end && hwnd != c.fps && hwnd != c.directory) {
 		return 0
 	}
-	gSetBkColorForEdit.Call(dc, 0x00ffffff)
-	brush, _, _ := gGetStockObjectForEdit.Call(0) // WHITE_BRUSH
-	return brush
+	gSetBkColor.Call(dc, uintptr(surface))
+	return stock(0) // WHITE_BRUSH
 }
 
 func (a *app) command(id int) {

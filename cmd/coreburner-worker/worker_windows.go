@@ -59,11 +59,8 @@ func runWorker(stdin io.Reader, stdout io.Writer, pid, logicalCores int, startup
 			pending = nil
 		case cmd := <-next:
 			active, err := load.SetThreads(cmd.Threads)
-			if errors.Is(err, burner.ErrClosed) {
-				continue // stop or EOF interrupted this stage switch
-			}
-			if err != nil {
-				return err
+			if err != nil { // The validated command can only fail on cancellation.
+				continue
 			}
 			pending = writeEvent(encoder, protocol.Event{
 				Event: protocol.StageActive, Stage: cmd.Stage, Threads: cmd.Threads, ActiveThreads: active,

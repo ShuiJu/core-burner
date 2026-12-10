@@ -6,8 +6,9 @@ const (
 	parameterY  = 130
 	parameterH  = 181
 	runY        = 323
-	runH        = 178
-	gridY       = 548
+	runH        = 154
+	runErrorH   = 178
+	gridTopGap  = 47
 	gridCardH   = 51
 	gridGap     = 7
 	gridRailW   = 9
@@ -25,14 +26,14 @@ type layout struct {
 	controls      [idReplay - idDuration + 1]rect
 }
 
-func makeLayout(width, height, cores int) layout {
+func makeLayout(width, height, cores int, hasError bool) layout {
 	w := max(0, width-2*panelMargin)
 	l := layout{
 		width: width, height: height,
 		parameters: box(panelMargin, parameterY, w, parameterH),
-		run:        box(panelMargin, runY, w, runH),
-		grid:       box(panelMargin, gridY, w, max(0, height-gridY-20)),
+		run:        box(panelMargin, runY, w, 0),
 	}
+	l.fitRunCard(hasError)
 
 	x, right := panelMargin+panelInset, width-panelMargin-panelInset
 	const inputHeight = 32
@@ -61,6 +62,21 @@ func makeLayout(width, height, cores int) layout {
 		l.gridHeight = rows*(gridCardH+gridGap) - gridGap
 	}
 	return l
+}
+
+func (l *layout) fitRunCard(hasError bool) bool {
+	height := runH
+	if hasError {
+		height = runErrorH
+	}
+	bottom := int32(runY + height)
+	if l.run.bottom == bottom {
+		return false
+	}
+	l.run.bottom = bottom
+	top := int(bottom) + gridTopGap
+	l.grid = box(panelMargin, top, int(l.run.right-l.run.left), max(0, l.height-top-20))
+	return true
 }
 
 func (l layout) control(id int) rect {

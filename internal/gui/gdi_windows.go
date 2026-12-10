@@ -22,6 +22,7 @@ var (
 	gRestoreDC          = gdi32.NewProc("RestoreDC")
 	gIntersectClipRect  = gdi32.NewProc("IntersectClipRect")
 	gTextExtent         = gdi32.NewProc("GetTextExtentExPointW")
+	gTextExtentPoint    = gdi32.NewProc("GetTextExtentPoint32W")
 	gCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	gCreateBitmap       = gdi32.NewProc("CreateCompatibleBitmap")
 	gDeleteDC           = gdi32.NewProc("DeleteDC")
@@ -68,6 +69,28 @@ func newFonts(dpi uint32) fonts {
 		title: makeFont(28, 700), section: makeFont(18, 700), data: makeFont(15, 700),
 		control: makeFont(14, 400), body: makeFont(14, 600), small: makeFont(12, 400), compact: makeFont(11, 400),
 	}
+}
+
+// Keep native single-line editing and center the child window inside its
+// painted field. A GDI line extent includes the font's ascent and descent.
+func (a *app) editLineHeight() int {
+	dc, _, _ := uGetDC.Call(a.hwnd)
+	if dc != 0 {
+		defer uReleaseDC.Call(a.hwnd, dc)
+		font := a.fonts.control
+		if font == 0 {
+			font = stock(17) // DEFAULT_GUI_FONT
+		}
+		if old, _, _ := gSelectObject.Call(dc, font); old != 0 {
+			defer gSelectObject.Call(dc, old)
+			glyph := uint16('M')
+			var size point
+			if ok, _, _ := gTextExtentPoint.Call(dc, uintptr(unsafe.Pointer(&glyph)), 1, uintptr(unsafe.Pointer(&size))); ok != 0 && size.y > 0 {
+				return int(size.y)
+			}
+		}
+	}
+	return a.px(20)
 }
 
 func (f fonts) close() {
