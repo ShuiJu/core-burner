@@ -19,6 +19,9 @@ func main() {
 	if err == nil {
 		runtime.GOMAXPROCS(logicalCores)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "benchmark" {
+		os.Exit(benchmarkMain(logicalCores, err))
+	}
 	if runWorker(os.Stdin, os.Stdout, os.Getpid(), logicalCores, err) != nil {
 		os.Exit(1)
 	}

@@ -129,16 +129,20 @@ func (s *workload) run(canceled *atomic.Bool, x uint64) {
 	for !canceled.Load() && !s.stopping.Load() {
 		x, y = computeBatch(x, y)
 	}
-	resultSink.Add(x ^ math.Float64bits(y))
+	publishResult(x, y)
 	// Never unlock: upon return Go retires this OS thread rather than
 	// reusing it for the next stage. The join above waits for computation
 	// to end, not for the runtime's subsequent native thread teardown.
 }
 
+func publishResult(x uint64, y float64) {
+	resultSink.Add(x ^ math.Float64bits(y))
+}
+
 // Bound the amount of computation between cancellation checks without putting
 // clocks, system calls, shared writes, or allocations in the hot path.
 func computeBatch(x uint64, y float64) (uint64, float64) {
-	for range 256 {
+	for range iterationsPerBatch {
 		x ^= x << 13
 		x ^= x >> 7
 		x ^= x << 17
@@ -165,12 +169,7 @@ func (e *Engine) acquireRuntimeSettings() {
 	runtimeState.Lock()
 	defer runtimeState.Unlock()
 	if e.opts.DisableGC {
-		if runtimeState.gcUsers == 0 {
-			// A configured GOMEMLIMIT would otherwise trigger GC even with GOGC off.
-			runtimeState.oldLimit = debug.SetMemoryLimit(math.MaxInt64)
-			runtimeState.oldPercent = debug.SetGCPercent(-1)
-		}
-		runtimeState.gcUsers++
+		acquireGCLeaseLocked()
 	}
 	if e.opts.ExtraProcs > 0 {
 		first := len(runtimeState.procFloors) == 0
@@ -196,11 +195,24 @@ func (e *Engine) releaseRuntimeSettings() {
 		applyProcFloors(false)
 	}
 	if e.opts.DisableGC {
-		runtimeState.gcUsers--
-		if runtimeState.gcUsers == 0 {
-			debug.SetGCPercent(runtimeState.oldPercent)
-			debug.SetMemoryLimit(runtimeState.oldLimit)
-		}
+		releaseGCLeaseLocked()
+	}
+}
+
+func acquireGCLeaseLocked() {
+	if runtimeState.gcUsers == 0 {
+		// A configured GOMEMLIMIT would otherwise trigger GC even with GOGC off.
+		runtimeState.oldLimit = debug.SetMemoryLimit(math.MaxInt64)
+		runtimeState.oldPercent = debug.SetGCPercent(-1)
+	}
+	runtimeState.gcUsers++
+}
+
+func releaseGCLeaseLocked() {
+	runtimeState.gcUsers--
+	if runtimeState.gcUsers == 0 {
+		debug.SetGCPercent(runtimeState.oldPercent)
+		debug.SetMemoryLimit(runtimeState.oldLimit)
 	}
 }
 
